@@ -24,14 +24,14 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
-from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, VSplit, Window
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.patch_stdout import patch_stdout
 from rich.markup import escape
 
 from kestrel.cli.output import err_console
-from kestrel.cli.prompt import MAX_SUGGESTIONS, POINTER, STYLE, InputHistory, SlashCompleter
+from kestrel.cli.prompt import MAX_SUGGESTIONS, POINTER, STYLE, InputHistory, Suggestions
 from kestrel.cli.shell import Shell
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -74,11 +74,12 @@ class Tui:
     def __init__(self, shell: Shell, history: InputHistory) -> None:
         """`history` is where typed lines are saved (up arrow recalls them)."""
         self.shell = shell
+        self.partial = ""
         self.state = _State()
         self.lines: queue.Queue[str | None] = queue.Queue()
         self.buffer = Buffer(
             history=history,
-            completer=SlashCompleter(lambda: shell.model_names),
+            completer=Suggestions(shell),
             complete_while_typing=True,
             multiline=False,
             accept_handler=self._submit,
@@ -86,6 +87,11 @@ class Tui:
         self.app: Application[None] = self._build()
 
     # BottomBox, called from the worker thread
+
+    def set_partial(self, text: str) -> None:
+        """Show the streaming tail until the formatted response is ready."""
+        self.partial = text
+        self.app.invalidate()
 
     def set_activity(self, label: str | None) -> None:
         """Show `label` with a spinner above the box; None hides it."""
@@ -174,6 +180,12 @@ class Tui:
 
     def _submit(self, buffer: Buffer) -> bool:
         text = buffer.text.strip()
+        if text in ("/exit", "/quit") and self.state.busy:
+            self._drop_queued()
+            if self.state.cancel:
+                self.state.cancel()
+            self.lines.put("/exit")
+            return False
         asking = self.state.asking
         if asking is not None:
             buffer.reset()  # an answer to the agent stays out of the saved input history
@@ -240,15 +252,68 @@ class Tui:
         def _(event: KeyPressEvent) -> None:
             event.app.exit()
 
+        normal = Condition(lambda: self.state.menu is None and self.state.asking is None)
+
+        @keys.add("c-j", filter=normal)
+        def newline(event: KeyPressEvent) -> None:
+            self.buffer.insert_text("\n")
+
+        @keys.add("c-o", filter=normal)
+        def trace(event: KeyPressEvent) -> None:
+            self.lines.put("/trace")
+
+        @keys.add("enter", filter=normal, eager=True)
+        def accept(event: KeyPressEvent) -> None:
+            b = self.buffer
+            if b.text in ("/workspace", "/model", "/agent"):
+                b.insert_text(" ")
+                b.start_completion(select_first=False)
+                return
+            if (
+                b.text in ("/", "/code ", "/workspace ", "/agent ", "/model ")
+                and b.complete_state
+                and b.complete_state.completions
+            ):
+                b.apply_completion(b.complete_state.completions[0])
+                if b.document.text in ("/workspace", "/agent", "/model"):
+                    b.insert_text(" ")
+                    b.start_completion(select_first=False)
+                    return
+            b.validate_and_handle()
+
         input_line = Window(
             BufferControl(self.buffer),
             wrap_lines=True,
             dont_extend_height=True,
-            get_line_prefix=lambda line, wrap: [("bold", "> " if line == 0 and not wrap else "  ")],
+            height=Dimension(min=1, max=6),
+            get_line_prefix=lambda i, w: [
+                ("bold #ff985e", "  \u276f " if not i and not w else "    ")
+            ],
         )
+
+        def preview() -> StyleAndTextTuples:
+            text = "".join(c for c in self.partial[-1500:] if c.isprintable() or c == "\n")
+            cols = max(8, self.app.output.get_size().columns - 6)
+            tail = "\n".join(text.split("\n")[-4:])[-cols * 4 :]
+            return [("", "  " + tail)]
+
+        live = ConditionalContainer(
+            Window(
+                FormattedTextControl(preview),
+                height=Dimension(max=5),
+                wrap_lines=True,
+                dont_extend_height=True,
+            ),
+            filter=Condition(lambda: bool(self.partial)),
+        )
+
+        def rule() -> Window:
+            return Window(height=1, char="─", style="class:border")
+
         layout = HSplit(
             [
                 Window(height=Dimension(weight=1)),  # takes the free space: box sits at the bottom
+                live,
                 ConditionalContainer(
                     Window(FormattedTextControl(self._activity), height=1),
                     filter=Condition(lambda: state.activity is not None or not self.lines.empty()),
@@ -257,23 +322,26 @@ class Tui:
                     Window(FormattedTextControl(self._menu), dont_extend_height=True),
                     filter=in_menu,
                 ),
-                _rule("╭", "╮"),
-                VSplit([_side(), Window(width=1), input_line, Window(width=1), _side()]),
-                _rule("╰", "╯"),
-                Window(FormattedTextControl(self._footer), height=1),
                 ConditionalContainer(
                     Window(FormattedTextControl(self._suggestions), dont_extend_height=True),
                     filter=Condition(lambda: self.buffer.complete_state is not None),
                 ),
+                rule(),
+                input_line,
+                rule(),
+                Window(FormattedTextControl(self._footer), height=1),
             ]
         )
-        return Application(
+        app: Application[None] = Application(
             layout=Layout(layout, focused_element=input_line),
             key_bindings=keys,
             style=STYLE,
             erase_when_done=True,
             refresh_interval=0.1,  # keeps the spinner and the seconds moving
         )
+
+        app.ttimeoutlen = 0.1
+        return app
 
     def _pick(self, index: int | None) -> None:
         menu = self.state.menu
@@ -320,29 +388,32 @@ class Tui:
             return [("class:spinner", "  type your answer to the agent's question, then Enter")]
         if state.hint and time.monotonic() - state.last_ctrl_c < QUIT_SECONDS:
             return [("class:status", f"  {state.hint}")]
-        return [("class:status", f"  {state.status}")]
+        cols = self.app.output.get_size().columns
+        tip = "Esc stop" if self.state.busy else "Ctrl+D quit"
+        if cols >= 76 and not self.state.busy:
+            tip = "/ commands · Ctrl+D quit"
+        label = self.state.status
+        space = max(1, cols - len(tip) - 6)
+        if len(label) > space:
+            label = label[: space - 1] + "…"
+        return [("class:status", "  " + label), ("bold #d78700", "  " + tip)]
 
     def _suggestions(self) -> StyleAndTextTuples:
-        complete = self.buffer.complete_state
-        if complete is None:
+        state = self.buffer.complete_state
+        if not state or self.state.menu or self.state.asking:
             return []
-        out: StyleAndTextTuples = []
-        for i, c in enumerate(complete.completions[:MAX_SUGGESTIONS]):
-            selected = i == complete.complete_index
-            style = "class:suggestion.selected" if selected else "class:suggestion"
-            out.append((style, f"  {c.text:<14} {c.display_meta_text}\n"))
+        index = state.complete_index
+        lo = max(0, (index or 0) + 1 - MAX_SUGGESTIONS)
+        out: StyleAndTextTuples = [("class:status", "  ↑↓ choose   Enter select   Esc close\n")]
+        out.extend(
+            (
+                "class:suggestion.selected" if i == index else "class:suggestion",
+                ("  \u276f " if i == index else "    ")
+                + f"{c.text:<16} {c.display_meta_text}"[
+                    : max(8, self.app.output.get_size().columns - 6)
+                ]
+                + "\n",
+            )
+            for i, c in enumerate(state.completions[lo : lo + MAX_SUGGESTIONS], lo)
+        )
         return out
-
-
-def _rule(left: str, right: str) -> VSplit:
-    return VSplit(
-        [
-            Window(FormattedTextControl([("class:border", left)]), width=1, height=1),
-            Window(char="─", height=1, style="class:border"),
-            Window(FormattedTextControl([("class:border", right)]), width=1, height=1),
-        ]
-    )
-
-
-def _side() -> Window:
-    return Window(char="│", width=1, style="class:border")

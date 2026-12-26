@@ -25,6 +25,8 @@ def test_confirm_shows_the_command_then_takes_a_typed_answer(
 
 
 class _Box:
+    def set_partial(self, text: str) -> None: ...
+
     def set_activity(self, label: str | None) -> None: ...
 
 

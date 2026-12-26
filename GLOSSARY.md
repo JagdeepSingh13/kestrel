@@ -8,7 +8,7 @@ Words used the same way in the README, the docs, the code and the shell.
 - **Harness:** everything around the model. Kestrel is the harness.
 - **Context:** what the agent knows: its agent file and the files in the workspace. Also, per call, everything sent to the model.
 - **Agent:** a YAML file naming the model, instructions, tools, permissions and limits.
-- **Workspace:** the one folder agents may touch.
+- **Workspace:** the folder used by file tools. The shell starts in your project. Approved commands can access other folders.
 
 ## Parts of the harness
 - **Context (building it):** fitting instructions, task, conversation and tool results into the model's window.

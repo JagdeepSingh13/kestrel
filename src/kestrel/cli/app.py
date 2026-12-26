@@ -7,8 +7,11 @@ import sys
 from collections.abc import Sequence
 from typing import Annotated
 
+import httpx
 import typer
 from rich.markup import escape
+from typer._click import Context
+from typer.core import TyperGroup
 
 from kestrel.__about__ import __app_name__, __version__
 from kestrel.agents.loader import AgentError, load_agent
@@ -30,11 +33,26 @@ from kestrel.providers.discovery import Status, discover
 from kestrel.safety.paths import PathNotAllowedError, Workspace
 from kestrel.tools.mcp import McpHub
 
-app = typer.Typer(name=__app_name__, help="Local-first agent harness for small local models.")
+
+class KestrelGroup(TyperGroup):
+    """Keep both the short --resume and the original --resume ID syntax."""
+
+    def parse_args(self, ctx: Context, args: list[str]) -> list[str]:
+        if args == ["--resume"] or (
+            args and args[0] in ("chat", "code") and args[-1] == "--resume"
+        ):
+            args = [*args, "last"]
+        return super().parse_args(ctx, args)
+
+
+app = typer.Typer(
+    cls=KestrelGroup,
+    name=__app_name__,
+)
 
 ResumeOption = Annotated[
     str | None,
-    typer.Option("--resume", help="Continue a saved conversation: its id, or 'last'."),
+    typer.Option("--resume", help="Continue the last project session or supply its ID."),
 ]
 ModelOption = Annotated[
     str | None,
@@ -70,7 +88,7 @@ def main(
 ) -> None:
     """Kestrel: local-first agent harness for small local models.
 
-    With no command, opens the interactive shell (in a terminal) or shows this help.
+    Run kestrel in a project. Use kestrel code for coding or kestrel --resume to continue.
     """
     if ctx.invoked_subcommand is not None:
         return
@@ -86,6 +104,14 @@ def chat(
 ) -> None:
     """Open the interactive shell: talk to a model, use /commands."""
     _start_shell(model=model, provider=provider, resume=resume)
+
+
+@app.command()
+def code(
+    model: ModelOption = None, provider: ProviderOption = None, resume: ResumeOption = None
+) -> None:
+    """Start the coding agent in the current directory."""
+    _start_shell(model=model, provider=provider, resume=resume, coder=True)
 
 
 @app.command()
@@ -234,34 +260,55 @@ def trace(
     print_trace(path, console, full=full)
 
 
-def _start_shell(model: str | None, provider: str | None, resume: str | None = None) -> None:
+def _start_shell(
+    model: str | None, provider: str | None, resume: str | None = None, *, coder: bool = False
+) -> None:
+    from kestrel.cli.project import PREFERRED_MODEL, local_models, project_env, project_workspace
     from kestrel.cli.prompt import input_history
     from kestrel.cli.shell import Session, Shell
     from kestrel.cli.tui import Tui
 
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        err_console.print("Open an interactive terminal or use kestrel run.")
+        raise typer.Exit(2)
     config = _load_config_or_exit()
-    provider_name, _ = _pick_provider_or_exit(config, provider)
     try:
-        agent = load_agent(config.default_agent, os.environ)
-    except AgentError as exc:
+        workspace = project_workspace(config)
+        env = project_env(workspace.root, os.environ)
+        agent = load_agent("coder" if coder else config.default_agent, env)
+        provider_name, _ = _pick_provider_or_exit(config, provider or agent.provider)
+        first_model = agent.model[0] if agent.model else None
+        session = Session(
+            provider=provider_name, model=model or first_model or config.default_model, agent=agent
+        )
+        shell = Shell(
+            config, session, open_provider=output.open_provider, env=env, workspace=workspace
+        )
+        if resume:
+            shell.handle(f"/resume {resume}")
+            if coder:
+                session.agent = agent
+            if model:
+                session.model = model
+            if provider:
+                session.provider = provider
+        active = session.agent.provider or session.provider
+        with local_models(active, config.provider(active), session.model) as names:
+            shell.model_names = names
+            if names and not session.model:
+                session.model = PREFERRED_MODEL if PREFERRED_MODEL in names else names[0]
+            Tui(shell, input_history(env)).run()
+    except (
+        AgentError,
+        ConfigError,
+        PathNotAllowedError,
+        OSError,
+        httpx.HTTPError,
+        RuntimeError,
+        ValueError,
+    ) as exc:
         err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(2) from None
-    first_model = agent.model[0] if agent.model else None
-    session = Session(
-        provider=provider_name, model=model or first_model or config.default_model, agent=agent
-    )
-    shell = Shell(
-        config,
-        session,
-        open_provider=output.open_provider,
-        env=os.environ,
-        workspace=_workspace_or_exit(config),
-    )
-    if resume is not None:
-        from kestrel.cli.commands import run_command
-
-        run_command(shell, f"/resume {resume}")
-    Tui(shell, input_history()).run()
 
 
 def _resolve_or_exit(provider: str | None, model: str | None) -> tuple[str, ProviderConfig, str]:

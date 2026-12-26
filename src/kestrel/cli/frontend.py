@@ -43,6 +43,10 @@ class BottomBox(Protocol):
     """The shell's input box that stays at the bottom while a turn runs (`cli.tui`).
     When there is one, the spinner, menus and questions go through it."""
 
+    def set_partial(self, text: str) -> None:
+        """Preview the latest streamed text."""
+        ...
+
     def set_activity(self, label: str | None) -> None:
         """Show `label` with a spinner above the box; None hides it."""
         ...
@@ -169,7 +173,12 @@ class CliFrontend:
                     )
             case EventType.run_end:
                 self.stop()
-                err_console.print(_run_summary(event), highlight=False)
+                if (
+                    self.box is None
+                    or data.get("tool_calls")
+                    or data.get("stopped_reason") != "final"
+                ):
+                    err_console.print(_run_summary(event), highlight=False)
                 err_console.print()
             case _:
                 pass
@@ -254,6 +263,7 @@ class CliFrontend:
         """Stop the spinner; in the shell, print the finished answer."""
         self._stop_spinner()
         if self.box is not None:  # with a bottom box the answer is printed once, when done
+            self.box.set_partial("")
             if self._thinking:
                 err_console.print(Text("∴ " + self._thinking.strip(), style="dim italic"))
                 self._thinking = ""
@@ -285,6 +295,8 @@ class CliFrontend:
         if self.box is not None:  # collect; `stop` prints it above the box when done
             self._thinking += reasoning if self.show_thinking else ""
             self._answer += text
+            if text:
+                self.box.set_partial(self._answer)
             self.box.set_activity("Writing" if self._answer else "Thinking")
             self._printed_text = self._printed_text or bool(text)
             return

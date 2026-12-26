@@ -30,8 +30,7 @@ htmlcov/
 .idea/
 .DS_Store
 
-# The agents' only folder (files they create while running)
-# The agents' folder before M5.5 (now ~/Documents/kestrel-workspace).
+# Legacy local workspace from older checkouts
 /workspace/
 
 # Editable Excalidraw drawings: generated locally by docs/diagrams/build, not published

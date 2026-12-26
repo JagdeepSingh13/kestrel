@@ -48,7 +48,7 @@ async def probe_profile(name: str, base_url: str, model: str, known: Profile | N
 
 
 def default_workspace(config: KestrelConfig) -> Workspace:
-    """The agents' only folder (`workspace` in config.toml). Tests replace this."""
+    """Open the configured workspace for one-shot runs."""
     return Workspace.open(config.workspace)
 
 

@@ -12,6 +12,7 @@ from kestrel.tools.files import (
 )
 from kestrel.tools.git import git_diff, git_status
 from kestrel.tools.interact import ask_user
+from kestrel.tools.pdf import read_pdf
 from kestrel.tools.process import python_exec, run_shell
 from kestrel.tools.registry import Tool
 from kestrel.tools.research import research
@@ -21,6 +22,7 @@ BUILTIN_TOOLS: dict[str, Tool] = {
     for t in [
         list_dir,
         read_file,
+        read_pdf,
         search_files,
         write_file,
         append_file,

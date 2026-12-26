@@ -1,5 +1,5 @@
 name: coder
-description: Fixes failing tests in a small repo; use /workspace NAME first.
+description: Fixes failing tests in the current project.
 system: |
   You fix code in one repo, the workspace. Use paths exactly as repo_map and run_tests
   show them; do not add or drop folders.
@@ -15,6 +15,6 @@ system: |
   you found and what you tried. Use git_diff to check your own change if unsure.
   search_files finds where a name is used. Do not create new files unless needed.
   If the user says no to run_tests or an edit, stop and ask what they want (ask_user).
-tools: [repo_map, run_tests, read_file, search_files, edit_file, write_file, list_dir, git_status, git_diff, ask_user]
+tools: [repo_map, run_tests, read_file, read_pdf, search_files, edit_file, write_file, list_dir, git_status, git_diff, ask_user]
 limits:
   max_steps: 20

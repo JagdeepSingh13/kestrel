@@ -7,8 +7,8 @@ A built-in `coder` agent that fixes failing tests in a small repo on `qwen3:8b`:
 ![The coder agent](img/coder.svg)
 
 ### Repo folder
-- You copy or clone the repo into the workspace (`~/Documents/kestrel-workspace/NAME`); `/workspace NAME` narrows the jail to it for the session (`/workspace` alone goes back). It only narrows: `..`, symlinks leading out and missing folders are refused. Paths and test names are then the repo's own; the status line shows `in NAME`.
-- Switching clears the files-read memory and restarts running MCP servers in the new folder. Sessions save the folder and `/resume` returns to it.
+- Run `kestrel code` in the repo. File tools use paths relative to that folder. Use `/workspace NAME` to narrow the scope to a subfolder and `/home` to return.
+- Switching folders starts a fresh conversation and restarts any active MCP servers. Use `/resume` to return to a saved conversation and its folder.
 
 ### Tools
 - `repo_map` (allow): an outline in about 1,200 tokens. Python files through `ast` (top-level functions with their arguments, classes with method names), other files by name. Over budget: names only, then files per folder, then "N more files". A file that does not parse shows `(syntax error line N)`.
@@ -21,7 +21,7 @@ A built-in `coder` agent that fixes failing tests in a small repo on `qwen3:8b`:
 
 ## How a fix runs
 
-1. `cp -R tests/fixtures/coder/calc ~/Documents/kestrel-workspace/`, then `/workspace calc` and `/agent coder`.
+1. Make a disposable copy of `tests/fixtures/coder/calc`. Open a terminal in that copy and run `kestrel code`.
 2. "the tests fail, fix it". The model calls `repo_map` (no question asked).
 3. It calls `run_tests`; you approve (yes, or yes for this run). It sees `exit 1: 1 failed, 2 passed` and the failing block.
 4. It reads `calc/stats.py` and the test, then `edit_file`; you see the changed lines and approve.
@@ -37,7 +37,7 @@ F..
 FAIL: test_mean (tests.test_stats.TestStats.test_mean)
 ----------------------------------------------------------------------
 Traceback (most recent call last):
-  File "/Users/you/Desktop/kestrel/workspace/calc/tests/test_stats.py", line 7, in test_mean
+  File "/Users/you/Projects/calc/tests/test_stats.py", line 7, in test_mean
     self.assertEqual(mean([2, 4, 6]), 4)
 AssertionError: 6.0 != 4
 ----------------------------------------------------------------------

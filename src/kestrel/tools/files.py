@@ -53,6 +53,8 @@ def read_file(
     file = ctx.workspace.resolve(path)
     if not file.is_file():
         raise ToolError(f"{path} is not a file{_did_you_mean(ctx, file)}")
+    if file.suffix.lower() == ".pdf":
+        raise ToolError("PDF document. Use read_pdf with the same path to extract text.")
     size = file.stat().st_size
     if size > MAX_READ_BYTES:
         raise ToolError(f"{path} is {size} bytes; files over {MAX_READ_BYTES} bytes are not read")

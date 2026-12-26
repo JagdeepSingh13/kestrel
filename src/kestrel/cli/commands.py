@@ -17,6 +17,7 @@ from kestrel.cli.report import ReportError, build_case, write_case
 from kestrel.cli.shell import RETRY_MARK, Shell
 from kestrel.cli.trace import print_prompt, print_run_list, print_trace
 from kestrel.core.config import ConfigError, ProviderConfig, default_data_dir
+from kestrel.core.context import estimate_tokens, estimate_tool_tokens
 from kestrel.core.events import find_run, runs_dir
 from kestrel.core.types import ProviderError
 from kestrel.providers.discovery import discover
@@ -516,7 +517,7 @@ def _agents(shell: Shell, arg: str) -> bool:
     return True
 
 
-def _agent(shell: Shell, arg: str) -> bool:
+def _agent(shell: Shell, arg: str, *, compact: bool = False) -> bool:
     words = arg.split()
     trusted = "--trust-agent" in words
     names = [w for w in words if w != "--trust-agent"]
@@ -535,6 +536,9 @@ def _agent(shell: Shell, arg: str) -> bool:
     shell.session.agent = agent
     if agent.model:
         shell.session.model = agent.model[0]
+    if compact:
+        err_console.print(f"  Chat · {escape(str(shell.workspace.root))}", style="cyan")
+        return True
     model = shell.session.model or "no model"
     err_console.print(f"Agent: {escape(agent.name)} ({escape(model)}). {escape(agent.description)}")
     err_console.print(f"[dim]tools: {escape(', '.join(agent.tools) or 'none')}[/dim]")
@@ -562,6 +566,54 @@ def _tools(shell: Shell, arg: str) -> bool:
     return True
 
 
+def _context(shell: Shell, arg: str) -> bool:
+    ctx = shell.session.conversation
+    prompt = ctx.build()
+    err_console.print(
+        f"  Estimated context   {prompt.est_tokens:,} / {ctx.window:,}", style="bold cyan"
+    )
+    for label, num in [
+        ("Instructions", estimate_tokens(prompt.messages[:1]) if ctx.system_prompt else 0),
+        ("Tools", estimate_tool_tokens(ctx.tools)),
+        (
+            "Conversation",
+            estimate_tokens(prompt.messages[1:] if ctx.system_prompt else prompt.messages),
+        ),
+        ("Reply reserve", ctx.response_reserve),
+        ("Available", max(0, ctx.window - ctx.response_reserve - prompt.est_tokens)),
+    ]:
+        err_console.print(f"  {label:<16} {num:>6,}  " + "━" * round(26 * num / ctx.window))
+    return True
+
+
+def _chat(shell: Shell, arg: str) -> bool:
+    return _agent(shell, "default", compact=True)
+
+
+def _code(shell: Shell, arg: str) -> bool:
+    try:
+        agent = load_agent("coder", shell.env)
+        if arg:
+            _switch_folder(shell, arg)
+    except (AgentError, PathNotAllowedError, OSError) as exc:
+        err_console.print(escape(str(exc)), style="red")
+        return True
+    shell.session.agent = agent
+    if agent.model:
+        shell.session.model = agent.model[0]
+    err_console.print(
+        f"  Coding in {escape(str(shell.workspace.root))} · /chat to return", style="cyan"
+    )
+    return True
+
+
+def _switch_folder(shell: Shell, name: str) -> None:
+    previous = shell.workspace.root
+    shell.narrow(name)
+    if previous != shell.workspace.root and shell.session.history:
+        _clear(shell, "")
+
+
 def _workspace(shell: Shell, arg: str) -> bool:
     """Show the agents' folder; `/workspace NAME` narrows it to a folder inside the
     workspace (a repo you copied there), `/workspace` alone goes back to all of it."""
@@ -572,7 +624,7 @@ def _workspace(shell: Shell, arg: str) -> bool:
         full = Path(name).expanduser().resolve()
         name = shell.top.relative(full) if full.is_relative_to(shell.top.root) else name
     try:
-        shell.narrow(name)
+        _switch_folder(shell, name)
     except PathNotAllowedError as exc:
         err_console.print(f"[red]{escape(str(exc))}[/red]")
         folders = sorted(
@@ -587,7 +639,7 @@ def _workspace(shell: Shell, arg: str) -> bool:
     else:
         err_console.print(
             f"Agents now use only {shell.workspace.root}; paths start there. "
-            "Files must be read again before an edit. /workspace goes back."
+            "Files must be read again before an edit. /home goes back."
         )
     return True
 
@@ -674,6 +726,12 @@ def _doctor(shell: Shell, arg: str) -> bool:
 
 
 COMMANDS: dict[str, Command] = {
+    "chat": Command(_chat, "/chat", "return to normal chat"),
+    "code": Command(_code, "/code [NAME]", "use the coder here or in a subfolder"),
+    "context": Command(_context, "/context", "show context usage"),
+    "home": Command(
+        lambda shell, arg: _workspace(shell, ""), "/home", "return to the starting folder"
+    ),
     "help": Command(_help, "/help", "show this list"),
     "model": Command(_model, "/model [name]", "list models, or switch (keeps the conversation)"),
     "provider": Command(_provider, "/provider [name]", "list backends, or switch"),

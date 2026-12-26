@@ -3,9 +3,19 @@
 Kestrel is in early development. Issues and ideas are welcome on [GitHub Issues](https://github.com/JagdeepSingh13/kestrel/issues).
 
 ## Setup
+
+Run the following in this checkout for development. The editable tool points at
+your source, so edits take effect the next time you launch `kestrel` in any project.
+
 ```bash
-uv sync
+uv sync --locked
+uv tool install --python 3.12 --editable .
+uv tool update-shell
 ```
+
+Open a new terminal. Use `kestrel --version` to check the installation. If switching
+from a regular uv install, add `--reinstall` to the tool install command.
+Run `uv run kestrel` inside this repo to use the locked development environment.
 
 ## Before you push
 All four must pass (CI runs them on macOS, Ubuntu and Windows):

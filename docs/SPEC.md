@@ -313,7 +313,8 @@ Decorator builds `ToolSpec` from signature + docstring (pydantic model from type
 ### 8.3 Built-in tools
 | Tool | Milestone | Default permission | Notes |
 |---|---|---|---|
-| `read_file` | M3 | allow | jailed, size cap, text only |
+| `read_file` | M3 | allow | jailed, size cap, text only. Directs PDF requests to `read_pdf` |
+| `read_pdf` | M5.6 | allow | default and coder. Local pypdf worker, workspace only, 25 MB input, 10 s timeout. One-based `start_page`, `max_pages` up to 5 and zero-based character `offset` within the first page. Returns 4,800 text characters at most, page labels and a continuation hint. No OCR or edit authorization. |
 | `list_dir` | M3 | allow | jailed, depth limit |
 | `write_file` | M3 | allow (new file), confirm (overwrite) | jailed, no overwrite unless flag (gap 5); overwrite needs a fresh `read_file` first (M4.2); its "exists" error points to append_file and edit_file |
 | `search_files` | M4.2 | allow | literal, case-insensitive; `path:line: text`, 50 matches, skips binary, big files, symlinks and the usual noise folders |
@@ -467,6 +468,14 @@ Sources: CMU, "Better Harnesses, Smaller Models" (arXiv 2607.08938): most gains 
   - Live check (2026-11-14, qwen3:8b): fixed the `calc` fixture in 6 steps (repo_map, run_tests, read_file, edit_file, run_tests, answer), every run and edit approved, success claimed only after the passing run. The first try failed: the model copied an example path from the prompt (`src/...`) three times and the watchdog stopped it; the example is gone and a missing-file error now suggests files of the same name.
   - Later: lint (`run_check`), auto-detection for npm, cargo and go (they can download), regex search, outlines for other languages, `/undo`, git write tools, `kestrel run --in NAME`; an "unverified" nudge only if live runs show the model claiming a fix without a passing test run.
 
+### M5.6: Project shell (built)
+
+- The packaged `kestrel` and `kestrel chat` open in the current folder. `kestrel code` starts the coder. The home directory falls back to the configured workspace. `kestrel run` retains its configured workspace.
+- Project sessions, traces and history use a hash of the resolved launch directory. The default location preserves existing preview histories under `~/.local/share/kestrel-live/projects/`. `--resume` means last, and `--resume ID` selects an older session.
+- `/code [NAME]`, `/chat`, `/home` and `/context` switch agents, restore the launch folder and show the prompt budget. Changing workspace clears the conversation. The shell previews streamed text and supports file completion, multiline input and a trace shortcut.
+- Only the stock local Ollama endpoint gets automatic startup and cleanup. Prefer an explicitly selected model, then configured defaults, then installed qwen3:8b or another installed model. An empty installation asks for consent before pulling a model.
+- Install with `uv tool install --python 3.12 .` and `uv tool update-shell`. The packaged entry point has no dependency on the checkout or a personal launcher.
+
 ### M6: Memory + context upgrades
 - Summarization of dropped turns.
 - Long-term memory store (SQLite + sqlite-vec or similar, ask before choosing), `remember` / `recall` tools.
@@ -586,7 +595,7 @@ Uses: `kestrel trace`, replay tests (feed recorded `model_response`s into FakePr
 default_agent = "default"
 default_provider = "ollama"          # used by `kestrel ask` when --provider is not given
 default_model = "qwen3:8b"           # used when --model is not given (optional)
-workspace = "~/Documents/kestrel-workspace"   # the agents' only folder (this is the default)
+workspace = "~/Documents/kestrel-workspace"   # home fallback and one-shot workspace
 
 [providers.ollama]
 base_url = "http://localhost:11434/v1"

@@ -1216,7 +1216,7 @@ def coder() -> Diagram:
         340,
         220,
         "Your repo",
-        "copied or cloned into the\nworkspace; /workspace NAME\nnarrows the jail to it, so\npaths are the repo's own",
+        "Run kestrel code in the\nproject folder. File tools\nuse paths relative to\nthat folder.",
     )
     d.card(
         "agent",

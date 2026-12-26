@@ -4,19 +4,21 @@
 - `input_history`: lines typed in the shell, saved between sessions.
 """
 
-import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import FileHistory, History
 from prompt_toolkit.styles import Style
 
+from kestrel.agents.loader import list_agents
 from kestrel.cli.commands import COMMANDS
+from kestrel.cli.shell import Shell
 from kestrel.core.config import default_data_dir
+from kestrel.safety.paths import PathNotAllowedError
 
 HISTORY_FILE = "shell_history"
-MAX_SUGGESTIONS = 8
+MAX_SUGGESTIONS = 6
 POINTER = "\u276f"
 """The heavy angle that marks the chosen menu line."""
 
@@ -64,8 +66,56 @@ type InputHistory = History
 """Lines typed in the shell, saved between sessions."""
 
 
-def input_history() -> InputHistory:
+def input_history(env: Mapping[str, str]) -> InputHistory:
     """The shell's input history file in the data dir."""
-    data_dir = default_data_dir(os.environ)
+    data_dir = default_data_dir(env)
     data_dir.mkdir(parents=True, exist_ok=True)
     return FileHistory(str(data_dir / HISTORY_FILE))
+
+
+class Suggestions(SlashCompleter):
+    """Complete project paths, agent names and built-in slash commands."""
+
+    def __init__(self, shell: Shell) -> None:
+        self.shell = shell
+        super().__init__(lambda: shell.model_names)
+
+    def get_completions(
+        self, document: Document, complete_event: CompleteEvent
+    ) -> Iterable[Completion]:
+        text = document.text_before_cursor
+        cmd, space, word = text.partition(" ")
+        if cmd in ("/code", "/workspace") and space:
+            workspace = self.shell.top
+            folders = True
+        elif "@" in text and not text.startswith("/") and " " not in text.rsplit("@", 1)[1]:
+            word = text.rsplit("@", 1)[1]
+            workspace = self.shell.workspace
+            folders = False
+        else:
+            if cmd == "/agent" and space:
+                for name in list_agents(self.shell.env):
+                    if name.startswith(word):
+                        yield Completion(name, start_position=-len(word))
+            yield from super().get_completions(document, complete_event)
+            return
+        parent, _, prefix = word.rpartition("/")
+        try:
+            folder = workspace.resolve(parent) if parent else workspace.root
+            for p in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
+                if (
+                    p.name.startswith(".")
+                    or not p.name.lower().startswith(prefix.lower())
+                    or p.is_symlink()
+                ):
+                    continue
+                directory = p.is_dir()
+                if folders and not directory:
+                    continue
+                yield Completion(
+                    p.name + ("/" if directory and not folders else ""),
+                    start_position=-len(prefix),
+                    display_meta="folder" if directory else "file",
+                )
+        except (OSError, PathNotAllowedError):
+            return

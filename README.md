@@ -6,7 +6,45 @@
 
 A model can only think and decide. Kestrel is everything around it: what goes in, what it may do, what gets checked, and what gets recorded. It is built for 3B to 14B models on an ordinary 16GB laptop, works with any OpenAI-compatible backend (Ollama, LM Studio, llama.cpp, mlx-lm, vLLM), and defines agents as small YAML files instead of code.
 
-> **Status: early development (v0.1.0).** Working today: the `kestrel` shell, where every message goes to an agent with real tools (read, search, write, append and edit files; shell; Python) confined to one folder; web research with sources (the `researcher` agent); repair of small models' broken tool calls; a watchdog that stops runs going in circles; model profiles (real window, thinking off); confirmation before risky actions; and a full log of every run; and the model ladder (a stuck step goes to a bigger model, optionally OpenRouter with your OK). Next: the coder agent (tentative). See the [roadmap](#roadmap).
+## Quick start
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
+[Ollama](https://ollama.com/download). From a terminal, run
+
+```sh
+git clone https://github.com/JagdeepSingh13/kestrel.git
+cd kestrel
+uv tool install --python 3.12 .
+uv tool update-shell
+```
+
+Already cloned the repo? Run just the two `uv` commands in the checkout.
+Open a **new terminal** in the project you want to work on and type `kestrel`.
+No virtual environment activation or project copying is needed.
+
+| Command | What opens |
+|---|---|
+| `kestrel` | Chat with tools in the current folder |
+| `kestrel code` | The coder agent in the current folder |
+| `kestrel --resume` | The last saved conversation for this project |
+| `kestrel --help` | All commands and options |
+
+**First start.** Kestrel connects to local Ollama or starts it if needed.
+It prefers `qwen3:8b` when installed, then the first installed model. If you
+have no models, Kestrel asks before downloading one. Explicit model choices
+and configuration take precedence. For an already running LM Studio server,
+try `kestrel chat --provider lmstudio`.
+
+**Try it.** Ask “What files are in this folder?” Use `/code` to switch to coding,
+`/chat` to return to chat and `/trace` to inspect the last run. Press **Esc** to
+stop a task. Type **/exit** or press **Ctrl+D** at an empty prompt to quit.
+Quitting stops Ollama only if this session started it. That can interrupt other
+clients using the same server.
+
+**Updates.** After pulling changes, run `uv tool install --python 3.12 --reinstall .`
+from the checkout. To work on Kestrel itself, use the
+[editable install](CONTRIBUTING.md#setup). To remove the command, run
+`uv tool uninstall kestrel`.
 
 ![An agent is a model, a harness and context](docs/diagrams/img/three-parts.svg)
 
@@ -47,7 +85,7 @@ Every reply goes through repair before anything runs:
 
 ### Control: when to stop
 - Budgets keep a confused model from running forever: a limit on steps (model calls), and optional limits on tokens and time.
-- **A watchdog notices circles:** the same call three times in a row, going back and forth between two calls, or a call that keeps returning what it returned before. The model first gets a short note; if it keeps going, the run stops as stuck. Three failed tool calls in a row, or a prompt too big to fit even after trimming, also count as stuck. (Next: stuck will hand the step to a bigger model instead of stopping.)
+- **A watchdog notices circles:** the same call three times in a row, going back and forth between two calls, or a call that keeps returning what it returned before. The model first gets a short note; if it keeps going, the run stops as stuck. Three failed tool calls in a row, or a prompt too big to fit even after trimming, also count as stuck. A configured ladder can retry a stuck step on a larger model.
 - **Acting, not announcing.** Small models often end with "Let me do that for you." and stop, or give up right after a tool fails. Either way the model gets one short note and another try (once per run; a "no" from you is never pushed back on).
 - **A countdown near the end.** In the last steps before the limit, each tool result says how many steps are left, so the model wraps up instead of being cut off.
 - **Long output keeps both ends.** When a command prints too much, the middle is cut, not the end, because that is where errors usually are.
@@ -55,7 +93,7 @@ Every reply goes through repair before anything runs:
 - Mistakes are not crashes. A wrong tool name, bad arguments, or a tool that breaks comes back to the model as `ERROR: ...`, so it can try again. These count as failures, so the watchdog sees a model failing again and again.
 
 ### Safety gate: what the model may do
-- **One folder.** Agents can only touch one folder, `~/Documents/kestrel-workspace` (or `workspace = "..."` in your config). To the model it is the whole disk: `/data` means the `data` folder in the workspace. Paths like `../x` or a shortcut (symlink) pointing outside are refused, whatever the model asks.
+- **One folder.** Interactive file tools start in the folder where you launch Kestrel. From your home folder, Kestrel uses the configured workspace (by default `~/Documents/kestrel-workspace`). To the model it is the whole disk: `/data` means the `data` folder in the workspace. Paths like `../x` or a shortcut (symlink) pointing outside are refused, whatever the model asks.
 - **Ask before risky things.** Running a command, running Python, overwriting a file or editing one asks you first: yes, no, or always (for the rest of this run).
 - **Agents can't loosen it on their own.** An agent file may make a tool stricter; making one looser (say, running commands without asking) needs `--trust-agent`.
 - **Arguments are checked** against the tool's description before anything runs.
@@ -90,7 +128,7 @@ Every reply goes through repair before anything runs:
 ### The coder agent: fix failing tests
 ![The coder agent](docs/diagrams/img/coder.svg)
 
-- **One repo at a time.** Copy or clone a repo into the workspace and type `/workspace NAME`: agents then use only that folder, and paths are the repo's own. `/workspace` goes back.
+- **One repo at a time.** Open a terminal in a repo and run `kestrel code`. Use `/workspace NAME` to narrow the scope to a subfolder and `/home` to return. Changing folders starts a fresh conversation.
 - **Map, test, read, edit, test.** The coder agent first gets an outline of the repo (files, functions and their arguments, classes and their methods) that fits a small window, then runs the tests, reads what failed, makes the smallest edit and runs the tests again. It may only say "fixed" after a passing run.
 - **Short test output.** A test run can print hundreds of lines; the model gets one line of counts and at most three failures (file and line, the code, the error), with the rest by name. The full output stays in the run log.
 - **You approve what runs.** The test command comes from the agent file or is found for Python by reading the repo's files, never written by the model, and you see it before it runs. Edits ask first, as always. Git is read-only (what changed, and the changed lines), with the repo's own git settings unable to start programs.
@@ -120,7 +158,7 @@ Kestrel never runs a model itself. A backend (Ollama, LM Studio, llama.cpp, mlx-
 
 - **Step:** one thing that happened (task received, model call, tool call and result, final answer).
 - **Run:** one task from start to finish. One log file, written as it happens, so even a crash leaves a complete record.
-- **Session:** one shell conversation and all its runs (planned).
+- **Session:** one shell conversation and all its runs, saved locally per project.
 - Secrets never reach the file: values of environment variables named like `*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, and well-known key formats, become `[REDACTED]`.
 - `/trace` starts with a summary (how the run ended and why, the window and how full it got, trims, failed calls, repairs, warnings, nudges), then shows the run step by step; `--full` adds the full text and thinking. A recorded run can be replayed without the model, which is how tests catch regressions.
 
@@ -137,28 +175,14 @@ The run log is the base for improving an agent. A failed run becomes a test (`/k
 
 Kestrel improves the harness and the context, not the model's weights: retraining is slow and costly, so it stays a person's decision. The workspace folder makes testing safe, since each test starts from a fresh copy of a folder and is judged by its answer, the files it left behind, or the tools it called.
 
-## Quick start
+### Reading PDFs
 
-Requires [uv](https://docs.astral.sh/uv/) and a backend with a model, for example [Ollama](https://ollama.com).
-
-```bash
-git clone https://github.com/JagdeepSingh13/kestrel.git
-cd kestrel
-uv sync
-ollama pull qwen3:8b
-OLLAMA_CONTEXT_LENGTH=16384 ollama serve   # or set Context length in the Ollama app
-uv run kestrel
-```
-
-Then, inside the shell, just type:
-
-```
-> hello
-> list the files in the workspace and say what each one is
-> /trace
-```
-
-Thinking is off by default, which is much faster on a laptop; `/think on` allows it.
+Ask the default or coder agent to summarize a local PDF, for example
+`Summarize problem statement 1 and cite the pages.` The `read_pdf` tool uses
+pypdf locally and labels each page. It accepts PDFs up to 25 MB and returns up
+to five pages or 4,800 characters per call, with instructions for continuing.
+Image-only pages need OCR. Kestrel does not perform OCR. As with other files,
+the selected model receives the extracted text and the run log records it.
 
 ## Using the shell
 
@@ -169,6 +193,10 @@ Every message goes to the current agent, which decides itself whether it needs a
 | Command | Does |
 |---|---|
 | `/help` | list commands |
+| `/chat`, `/code [NAME]` | switch to general chat or coding, optionally in a subfolder |
+| `/context` | inspect the token budget |
+| `/home` | return to the launch folder |
+| `@`, Ctrl+J, Ctrl+O | complete a file path, add a line, show the last trace |
 | `/model [name]` | list models, or switch (keeps the conversation) |
 | `/provider [name]` | list backends, or switch |
 | `/retry [up]` | send your last message again; `up` sends it to the bigger model, with the answer you rejected |
@@ -199,7 +227,10 @@ tools: [list_dir, read_file, write_file]
 
 Agents are found in `agents/` in the project, then `~/.config/kestrel/agents/`, then the built-in ones. Optional settings live in `~/.config/kestrel/config.toml` (default model, default backend, extra backends, the workspace folder). API keys never go in that file, only the name of the environment variable holding them.
 
-From a normal terminal, `kestrel run "task" --agent NAME`, `kestrel trace last`, `kestrel ask "..."` and `kestrel doctor` do the same things.
+For automation, `kestrel run "task" --agent NAME` keeps using the configured workspace.
+Use `kestrel trace last` for those runs and `/trace` inside the shell for interactive
+project runs. `kestrel ask "..."` sends one message without tools. `kestrel doctor`
+checks running backends.
 
 ## Roadmap
 | Milestone | Scope | Status |
@@ -217,6 +248,7 @@ From a normal terminal, `kestrel run "task" --agent NAME`, `kestrel trace last`,
 | M4.5 | Step up only when stuck: model ladder (local models, plus an optional OpenRouter model for the hardest steps, with your OK) | done |
 | M5 | Saved sessions, MCP tools | done |
 | M5.5 | Coder agent: repo map, short test output, read-only git, one repo at a time | done |
+| M5.6 | Project shell, local Ollama startup, per-project history, PDF reading | done |
 | M6+ | Memory, tests from runs (`/keep`), autotune, recipes | |
 
 Full design: [docs/SPEC.md](docs/SPEC.md). Words used in this project: [GLOSSARY.md](GLOSSARY.md).

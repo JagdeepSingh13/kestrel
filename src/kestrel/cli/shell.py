@@ -13,9 +13,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from rich.box import ROUNDED
 from rich.markup import escape
-from rich.panel import Panel
 from rich.text import Text
 
 from kestrel.__about__ import __version__
@@ -188,9 +186,10 @@ class Shell:
         small = " (backend loaded it small: /profile)" if window < wanted else ""
         inside = self.top.relative(self.workspace.root)
         folder = f" · in {inside}" if inside != "." else ""
+        mode = "chat" if session.agent.name == "default" else session.agent.name
         return (
-            f"{self.ladder_status()} · agent {session.agent.name}{folder} · "
-            f"context {min(100, round(100 * used / window))}% of {window // 1024}K{small} · /help"
+            f"{self.ladder_status()} · {mode}{folder} · "
+            f"context {min(100, round(100 * used / window))}% of {window // 1024}K{small}"
         )
 
     def ladder_status(self) -> str:
@@ -380,19 +379,29 @@ class Shell:
 
     def _banner(self) -> None:
         provider = self.config.provider(self.session.provider)
-        rows = Text.assemble(
-            ("✻ ", "bold #d78700"),
-            (f"Kestrel {__version__}", "bold"),
-            "\n\n",
-            ("  /help for commands, Esc stops a turn, Ctrl-D quits\n\n", "dim"),
-            ("  model      ", "dim"),
-            f"{self.session.model or 'none (/model NAME)'} ({self.session.provider})\n",
-            ("  agent      ", "dim"),
-            f"{self.session.agent.name}\n",
-            ("  workspace  ", "dim"),
-            _home(self.workspace.root),
+        err_console.print(
+            Text.assemble(
+                (f"    ▀█▄     ▄▀    Kestrel {__version__}  ·  Project mode\n", "bold #ff985e"),
+                (
+                    "      ▀██▄█▀      "
+                    + (self.session.model or "no model · /model")
+                    + "  ·  "
+                    + self.session.provider
+                    + "\n",
+                    "bold green",
+                ),
+                ("     ▄█▀          " + _home(self.workspace.root) + "\n\n", "dim"),
+                ("  Type a message to start. Tools and file changes are real.\n", "bold"),
+                (
+                    "  /code   code here     /chat   normal chat     @   files     /   commands\n",
+                    "cyan",
+                ),
+                (
+                    "  Esc     stop a task   Ctrl+D or /exit   quit   /resume last   continue\n",
+                    "dim",
+                ),
+            )
         )
-        err_console.print(Panel(rows, box=ROUNDED, border_style="#d78700", expand=False))
         if provider.is_remote:
             err_console.print(
                 f"[bold yellow]REMOTE[/bold yellow] {escape(provider.base_url)}: "

@@ -110,7 +110,7 @@ class KestrelConfig(_Strict):
     default_provider: str = "ollama"
     default_model: str | None = None
     workspace: str = DEFAULT_WORKSPACE
-    """The only folder agents may use; created on first use."""
+    """Workspace for one-shot runs and interactive launches from home."""
     providers: dict[str, ProviderConfig] = Field(default_factory=lambda: dict(BUILTIN_PROVIDERS))
     tools: dict[str, JSONObject] = Field(default_factory=dict[str, JSONObject])
     """Per-tool settings (M4+). Kept as plain JSON until those tools exist."""
