@@ -55,6 +55,10 @@ class BottomBox(Protocol):
         """What Esc should call to stop the running turn."""
         ...
 
+    async def secret(self) -> str:
+        """Read a credential outside the regular input buffer."""
+        ...
+
     async def choose(self, question: str, options: Sequence[tuple[str, str]]) -> str:
         """Arrow-key menu above the box; returns the picked option's value."""
         ...
@@ -112,14 +116,18 @@ class CliFrontend:
                 self._before_nudge = None  # it went on to act: a later answer is new
                 name, args = _str(data.get("name")), data.get("arguments")
                 err_console.print(
-                    Text.assemble("⏺ ", (name, "bold"), f"({describe_args(args)})"),
+                    Text.assemble(
+                        ("⏺ ", "bright_yellow"),
+                        (name, "bold bright_yellow"),
+                        f"({describe_args(args)})",
+                    ),
                     highlight=False,
                 )
                 self._spin(f"Running {name}")
             case EventType.tool_result:
                 self.stop()
                 summary = summarize_result(data.get("content"))
-                style = "red" if data.get("is_error") else "dim"
+                style = "bright_red" if data.get("is_error") else "green"
                 err_console.print(_under(summary, style), highlight=False)
             case EventType.repair:
                 self._stop_spinner()
@@ -326,7 +334,7 @@ def _bulleted(body: RenderableType) -> Table:
     grid = Table.grid(padding=(0, 1))
     grid.add_column(width=1)
     grid.add_column()
-    grid.add_row("⏺", body)
+    grid.add_row(Text("⏺", style="bold bright_cyan"), body)
     return grid
 
 
@@ -445,7 +453,7 @@ def _clip(text: str) -> str:
 def _under(text: str, style: str) -> Text:
     """`  ⎿  text`, with following lines indented to match."""
     first, *rest = text.splitlines() or [""]
-    body = Text.assemble(("  ⎿  ", "dim"), (first, style))
+    body = Text.assemble(("  ⎿  ", style), (first, style))
     for line in rest:
         body.append("\n     " + line, style=style)
     return body

@@ -65,7 +65,7 @@ def test_project_cli(
     assert shell.session.agent.name == "coder"
     assert shell.workspace.root == folder.resolve() / "nested"
     shell.handle("/chat")
-    shell.handle("/home")
+    shell.handle("/workspace /")
     assert shell.session.agent.name == "default"
     assert shell.workspace.root == shell.top.root
 

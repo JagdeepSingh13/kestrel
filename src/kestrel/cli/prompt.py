@@ -12,7 +12,7 @@ from prompt_toolkit.history import FileHistory, History
 from prompt_toolkit.styles import Style
 
 from kestrel.agents.loader import list_agents
-from kestrel.cli.commands import COMMANDS
+from kestrel.cli.commands import COMMANDS, command_names
 from kestrel.cli.shell import Shell
 from kestrel.core.config import default_data_dir
 from kestrel.safety.paths import PathNotAllowedError
@@ -24,11 +24,15 @@ POINTER = "\u276f"
 
 STYLE = Style.from_dict(
     {
-        "border": "#888888",
-        "status": "#888888",
-        "suggestion": "#888888",
-        "suggestion.selected": "bold #5fafff",
-        "menu.selected": "bold #5fafff",
+        "border": "#5085b5",
+        "status": "#99aabc",
+        "local": "bold ansibrightcyan",
+        "cloud": "bold ansibrightmagenta",
+        "user": "bold ansibrightblue",
+        "action": "bold ansibrightyellow",
+        "suggestion": "#99aabc",
+        "suggestion.selected": "bold reverse ansibrightcyan",
+        "menu.selected": "bold reverse ansibrightcyan",
         "spinner": "#d78700",
     }
 )
@@ -40,6 +44,9 @@ class SlashCompleter(Completer):
     def __init__(self, model_names: Callable[[], Sequence[str]]) -> None:
         """`model_names` returns the models last listed by `/model`."""
         self._model_names = model_names
+
+    def in_cloud(self) -> bool:
+        return False
 
     def get_completions(
         self, document: Document, complete_event: CompleteEvent
@@ -55,8 +62,9 @@ class SlashCompleter(Completer):
                     yield Completion(name, start_position=-len(typed))
             return
         if " " not in text:
-            for name, command in COMMANDS.items():
-                if name.startswith(text[1:]) and not command.hidden:
+            for name in command_names(self.in_cloud()):
+                command = COMMANDS[name]
+                if name.startswith(text[1:]):
                     yield Completion(
                         f"/{name}", start_position=-len(text), display_meta=command.help
                     )
@@ -79,6 +87,9 @@ class Suggestions(SlashCompleter):
     def __init__(self, shell: Shell) -> None:
         self.shell = shell
         super().__init__(lambda: shell.model_names)
+
+    def in_cloud(self) -> bool:
+        return self.shell.chat_model is not None
 
     def get_completions(
         self, document: Document, complete_event: CompleteEvent

@@ -5,6 +5,7 @@ it: one GET of `/models?supported_parameters=tools` (no key needed to read it). 
 identifying is sent (no app name or referrer headers).
 """
 
+import math
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -23,6 +24,25 @@ class RemoteModel:
     window: int | None
     tools: bool
     free: bool
+    input_rate: float | None = None
+    output_rate: float | None = None
+
+    def estimate(self, tokens: int = 1000) -> str:
+        """Indicative token cost, excluding non-token charges."""
+        if self.free:
+            return "free"
+        if self.input_rate is None or self.output_rate is None:
+            return "paid · price unknown"
+        cost = tokens * self.input_rate + 500 * self.output_rate
+        return f"~${cost:.5f} for {tokens} in + 500 out"
+
+
+def _rate(value: JSONValue) -> float | None:
+    try:
+        number = float(str(value))
+    except ValueError:
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def is_openrouter(base_url: str) -> bool:
@@ -49,12 +69,17 @@ async def openrouter_models(
         prices = pricing if isinstance(pricing, dict) else {}
         params = entry.get("supported_parameters")
         window = entry.get("context_length")
+        if not isinstance(params, list) or "tools" not in params:
+            continue
+        prompt, completion = _rate(prices.get("prompt")), _rate(prices.get("completion"))
         models.append(
             RemoteModel(
                 id=str(entry["id"]),
                 window=window if isinstance(window, int) else None,
-                tools=isinstance(params, list) and "tools" in params,
-                free=prices.get("prompt") == "0" and prices.get("completion") == "0",
+                tools=True,
+                free=prompt == 0 and completion == 0,
+                input_rate=prompt,
+                output_rate=completion,
             )
         )
     return models

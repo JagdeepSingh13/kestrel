@@ -35,3 +35,5 @@ htmlcov/
 
 # Editable Excalidraw drawings: generated locally by docs/diagrams/build, not published
 docs/diagrams/img/*.excalidraw
+
+key.txt

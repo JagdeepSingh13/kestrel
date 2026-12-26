@@ -26,6 +26,7 @@ from kestrel.core.config import ConfigError, KestrelConfig, ProviderConfig, defa
 from kestrel.core.context import NOTE_PREFIX, ContextManager
 from kestrel.core.types import Message, Provider, ProviderError, Role, StopReason
 from kestrel.memory.sessions import SessionInfo, SessionStore, new_session_id, sessions_db
+from kestrel.providers.openrouter import RemoteModel
 from kestrel.safety.paths import PathNotAllowedError, Workspace
 from kestrel.safety.redact import Redactor
 from kestrel.tools.mcp import McpHub
@@ -90,6 +91,9 @@ class Shell:
         """Create a shell; call `run()` to start it."""
         self.config = config
         self.session = session
+        self.local_session: Session | None = None
+        self.color: bool | None = None
+        self.chat_model: RemoteModel | None = None
         self.env = env
         self.model_names: list[str] = []
         """Models last listed by `/model`, used for Tab completion."""
@@ -157,6 +161,12 @@ class Shell:
             self._pick_first_model()
         self._banner()
 
+    @property
+    def shared_chat(self) -> bool:
+        return self.local_session is not None and (
+            self.session.conversation is self.local_session.conversation
+        )
+
     def handle(self, line: str) -> bool:
         """Run one typed line: a /command or a message to the agent. False means leave."""
         from kestrel.cli.commands import run_command  # commands imports Shell
@@ -187,14 +197,21 @@ class Shell:
         inside = self.top.relative(self.workspace.root)
         folder = f" · in {inside}" if inside != "." else ""
         mode = "chat" if session.agent.name == "default" else session.agent.name
+        status = self.ladder_status()
+        if not self.chat_model:
+            status += f" · {mode}"
         return (
-            f"{self.ladder_status()} · {mode}{folder} · "
+            f"{status}{folder} · "
             f"context {min(100, round(100 * used / window))}% of {window // 1024}K{small}"
         )
 
     def ladder_status(self) -> str:
         """`qwen3:8b ↑ ernie-5.5-flash-preview:free (cloud on)`: where a stuck step goes."""
         model = self.session.model or "no model"
+        if self.local_session is not None:
+            access = "TOOLS" if self.session.agent.tools or self.session.agent.mcp else "CHAT"
+            mode = "code" if self.session.agent.name == "coder" else "chat"
+            return f"CLOUD {access} · {mode} · {model} · /model"
         uppers = self.ladder_names()
         if not uppers:
             return model
@@ -237,6 +254,15 @@ class Shell:
                 "[red]No model chosen.[/red] Type /model to list models, /model NAME to pick one."
             )
             return
+        if self.chat_model:
+            text = Redactor(self.env).text(text)
+            if not self.chat_model.free:
+                tokens = self.session.conversation.build().est_tokens + len(text) // 3 + 100
+                err_console.print(
+                    "Estimated token cost "
+                    + self.chat_model.estimate(tokens)
+                    + " · actual cost varies."
+                )
         agent = self.session.agent
         name = agent.provider or self.session.provider
         try:
@@ -268,6 +294,7 @@ class Shell:
             uppers=uppers,
             start=self.session.up,
             cloud=self.session.cloud,
+            cloud_chat=self.chat_model is not None,
             session_id=self.session.session_id,
             mcp_hub=self.mcp if self.session.agent.mcp else None,
             box=self.box,
@@ -304,7 +331,11 @@ class Shell:
         ):
             session.provider = info.provider
         session.model = info.model or session.model
-        session.ladder = list(info.ladder)
+        session.ladder = [
+            n
+            for n in info.ladder
+            if not n.startswith("openrouter:") or "openrouter" in self.config.providers
+        ]
         if info.workspace != str(self.workspace.root):
             saved = Path(info.workspace)
             try:
@@ -330,6 +361,12 @@ class Shell:
     def save_session(self, run_id: str | None = None) -> None:
         """Save the conversation as it is now (after a kept turn, a retry, a resume)."""
         session = self.session
+        if self.local_session is not None:
+            if not self.shared_chat:
+                return
+            # Resume shared conversations locally, never reconnect without consent.
+            self.local_session.session_id = session.session_id
+            session = self.local_session
         if not session.history:
             return
         session.session_id = session.session_id or new_session_id()

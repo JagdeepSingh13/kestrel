@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS runs (
 
 @dataclass(frozen=True)
 class SessionInfo:
-    """One saved session, as listed by `/sessions`."""
+    """One saved session, as listed by `/resume list`."""
 
     id: str
     created: str

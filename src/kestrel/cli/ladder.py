@@ -206,6 +206,8 @@ class ShellLadder:
             "not sent: the rest of the conversation. Secret values from your environment",
             "are removed; file contents in these steps are sent as they are.",
         ]
+        if info and not info.free:
+            privacy.append("Token estimate: " + info.estimate() + " · actual cost varies.")
         if self.beginning:  # you asked for it (/up, /retry up): nothing is stuck
             question = f"Send your message to {spec.model} on {spec.provider} ({price})?"
             lines = [
@@ -296,17 +298,19 @@ class ShellLadder:
 
 
 class CloudView:
-    """A `Provider` that only lets the stuck step out: system prompt, task, the failing
-    step, the handoff note and what came after it, with secrets removed."""
+    """Redact outgoing messages. Limit escalation to the stuck step by default."""
 
-    def __init__(self, inner: Provider, redactor: Redactor) -> None:
+    def __init__(self, inner: Provider, redactor: Redactor, *, full_chat: bool = False) -> None:
         """Wrap `inner`, sending only `payload(messages)`."""
+        self.full_chat = full_chat
         self.inner = inner
         self.redactor = redactor
         self.name = inner.name
 
     def payload(self, messages: Sequence[Message]) -> list[Message]:
         """What leaves the machine for this request."""
+        if self.full_chat:
+            return [self._redact(m) for m in messages]
         kept = list(messages)
         handoff = max(
             (i for i, m in enumerate(kept) if _is_handoff(m)),

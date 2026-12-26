@@ -13,7 +13,7 @@ from rich.markup import escape
 
 from kestrel.agents.schema import AgentConfig
 from kestrel.cli.frontend import BottomBox, CliFrontend
-from kestrel.cli.ladder import RungSpec, ShellLadder
+from kestrel.cli.ladder import CloudView, RungSpec, ShellLadder
 from kestrel.cli.output import err_console, window_fix
 from kestrel.core.config import KestrelConfig, ProviderConfig
 from kestrel.core.context import NOTE_PREFIX, UNTRUSTED_RULE, ContextManager
@@ -70,6 +70,7 @@ def start_run(
     uppers: Sequence[RungSpec] = (),
     start: int = 0,
     cloud: bool = False,
+    cloud_chat: bool = False,
     session_id: str | None = None,
     mcp_hub: McpHub | None = None,
 ) -> RunResult | None:
@@ -84,10 +85,9 @@ def start_run(
     rungs up (`/up`). `cloud` is the shell's `/cloud on`: cloud models are allowed for
     this session even if the agent file does not say `allow_cloud`.
     """
-    # /cloud on only opens the ladder's cloud rung (asked step by step); running the
-    # whole conversation on a remote backend still needs the agent file's allow_cloud.
+    # Explicit chat consent covers inference only. MCP still checks agent.allow_cloud.
     allow_cloud = agent.allow_cloud or cloud
-    if provider_config.is_remote and not agent.allow_cloud:
+    if provider_config.is_remote and not (agent.allow_cloud or cloud_chat):
         err_console.print(
             f"[red]Agent {escape(agent.name)} may not use a remote backend[/red] "
             f"({escape(provider_config.base_url)}). Switch back with /provider, or set "
@@ -189,6 +189,12 @@ def start_run(
             provider = await stack.enter_async_context(
                 open_provider(provider_name, provider_config)
             )
+
+            if cloud_chat:
+                key = provider_config.api_key(env) or ""
+                provider = CloudView(
+                    provider, Redactor({**env, "KESTREL_CLOUD_KEY": key}), full_chat=True
+                )
 
             async def complete(system: str, user: str, max_tokens: int) -> str:
                 reply = await provider.chat(

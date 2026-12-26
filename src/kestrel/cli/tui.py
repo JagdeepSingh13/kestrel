@@ -19,7 +19,10 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
+from prompt_toolkit import PromptSession
 from prompt_toolkit.application import Application
+from prompt_toolkit.application.current import set_app
+from prompt_toolkit.application.run_in_terminal import in_terminal
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import StyleAndTextTuples
@@ -27,6 +30,7 @@ from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
+from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.patch_stdout import patch_stdout
 from rich.markup import escape
 
@@ -104,6 +108,24 @@ class Tui:
         """What Esc calls to stop the running turn."""
         self.state.cancel = cancel
 
+    async def secret(self) -> str:
+        """Suspend the input box so the key never enters its buffer or file history."""
+
+        async def read() -> str:
+            with set_app(self.app):
+                async with in_terminal():
+                    prompt = PromptSession[str](is_password=True)
+                    try:
+                        return (
+                            await prompt.prompt_async("OpenRouter key (hidden, Enter cancels): ")
+                        ).strip()
+                    except (KeyboardInterrupt, EOFError):
+                        return ""
+
+        if self.app.loop is None:
+            return ""
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(read(), self.app.loop))
+
     async def choose(self, question: str, options: Sequence[tuple[str, str]]) -> str:
         """Arrow-key menu above the box."""
         answer: concurrent.futures.Future[str] = concurrent.futures.Future()
@@ -152,7 +174,9 @@ class Tui:
             self.state.busy = True
             self.app.invalidate()
             gap = "" if line.startswith("/") else "\n"
-            err_console.print(f"[bold]>[/bold] {escape(line)}{gap}", highlight=False)
+            err_console.print(
+                f"[bold bright_blue]> {escape(line)}[/bold bright_blue]{gap}", highlight=False
+            )
             try:
                 keep_going = self.shell.handle(line)
             except Exception as exc:  # a bug in one line must not kill the shell
@@ -180,7 +204,13 @@ class Tui:
 
     def _submit(self, buffer: Buffer) -> bool:
         text = buffer.text.strip()
-        if text in ("/exit", "/quit") and self.state.busy:
+        if "sk-or-" in text:
+            buffer.reset()
+            err_console.print(
+                "Key-like input discarded. Use /cloud key and wait for the hidden prompt."
+            )
+            return False
+        if text == "/exit" and self.state.busy:
             self._drop_queued()
             if self.state.cancel:
                 self.state.cancel()
@@ -265,17 +295,17 @@ class Tui:
         @keys.add("enter", filter=normal, eager=True)
         def accept(event: KeyPressEvent) -> None:
             b = self.buffer
-            if b.text in ("/workspace", "/model", "/agent"):
+            if b.text == "/workspace":
                 b.insert_text(" ")
                 b.start_completion(select_first=False)
                 return
             if (
-                b.text in ("/", "/code ", "/workspace ", "/agent ", "/model ")
+                b.text in ("/", "/code ", "/workspace ", "/agent ")
                 and b.complete_state
                 and b.complete_state.completions
             ):
                 b.apply_completion(b.complete_state.completions[0])
-                if b.document.text in ("/workspace", "/agent", "/model"):
+                if b.document.text == "/workspace":
                     b.insert_text(" ")
                     b.start_completion(select_first=False)
                     return
@@ -287,7 +317,7 @@ class Tui:
             dont_extend_height=True,
             height=Dimension(min=1, max=6),
             get_line_prefix=lambda i, w: [
-                ("bold #ff985e", "  \u276f " if not i and not w else "    ")
+                ("class:user", "  \u276f " if not i and not w else "    ")
             ],
         )
 
@@ -319,7 +349,9 @@ class Tui:
                     filter=Condition(lambda: state.activity is not None or not self.lines.empty()),
                 ),
                 ConditionalContainer(
-                    Window(FormattedTextControl(self._menu), dont_extend_height=True),
+                    Window(
+                        FormattedTextControl(self._menu), dont_extend_height=True, wrap_lines=True
+                    ),
                     filter=in_menu,
                 ),
                 ConditionalContainer(
@@ -332,7 +364,14 @@ class Tui:
                 Window(FormattedTextControl(self._footer), height=1),
             ]
         )
+
+        def color_depth() -> ColorDepth | None:
+            if self.shell.color is None:
+                return None
+            return ColorDepth.DEPTH_8_BIT if self.shell.color else ColorDepth.DEPTH_1_BIT
+
         app: Application[None] = Application(
+            color_depth=color_depth,
             layout=Layout(layout, focused_element=input_line),
             key_bindings=keys,
             style=STYLE,
@@ -374,7 +413,7 @@ class Tui:
         menu = self.state.menu
         if menu is None:
             return []
-        out: StyleAndTextTuples = [("bold", f"  {menu.question}\n")]
+        out: StyleAndTextTuples = [("class:action", f"  {menu.question}\n")]
         for i, (_, label) in enumerate(menu.options):
             if i == menu.selected:
                 out.append(("class:menu.selected", f"  {POINTER} {i + 1}. {label}\n"))
@@ -396,7 +435,13 @@ class Tui:
         space = max(1, cols - len(tip) - 6)
         if len(label) > space:
             label = label[: space - 1] + "…"
-        return [("class:status", "  " + label), ("bold #d78700", "  " + tip)]
+        model, separator, details = label.partition(" · ")
+        accent = "class:cloud" if label.startswith("CLOUD") else "class:local"
+        return [
+            (accent, "  " + model),
+            ("class:status", separator + details),
+            ("class:action", "  " + tip),
+        ]
 
     def _suggestions(self) -> StyleAndTextTuples:
         state = self.buffer.complete_state
