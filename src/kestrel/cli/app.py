@@ -6,7 +6,8 @@ import os
 import shutil
 import sys
 from collections.abc import Sequence
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 
 import httpx
 import typer
@@ -401,38 +402,62 @@ def _agent_rungs(
 
 
 @app.command("eval")
-def eval_smoke(
+def eval_coding(
     model: str = typer.Option("qwen3:8b", "--model", "-m"),
-    task: str | None = typer.Option(None, help="Run one smoke task by ID."),
+    task: str | None = typer.Option(None, help="Run one task by ID."),
+    suite: Literal["smoke", "repo", "holdout"] = typer.Option(
+        "smoke", help="Five smoke, three repo or two reserved tasks."
+    ),
+    shell_comparison: bool = typer.Option(
+        False, "--shell-comparison", help="Compare Bash, hybrid and Kestrel on repository tasks."
+    ),
+    list_tasks: bool = typer.Option(False, "--list", help="List tasks without loading a model."),
+    report_path: Annotated[
+        Path | None, typer.Option("--report", help="Read a saved JSON report offline.")
+    ] = None,
+    compare: Annotated[
+        Path | None, typer.Option(help="Compare with an earlier JSON report.")
+    ] = None,
 ) -> None:
-    """Compare raw, basic and Kestrel on five local Python tasks."""
+    """Compare local coding agents. Repository suites require Docker."""
     from kestrel.cli.project import local_models
-    from kestrel.evaluation.runner import BACKEND, VARIANTS, Trial, evaluate
+    from kestrel.evaluation import reporting
+    from kestrel.evaluation.runner import BACKEND, Report, Trial, evaluate, selection
 
     def progress(row: Trial) -> None:
-        typer.echo(f"{row.task:12} {row.variant:8} {row.verdict:32} {row.seconds:6.1f}s")
+        typer.echo(reporting.detail(row))
 
     try:
-        with local_models("ollama", BACKEND, model) as names:
-            if model not in names or "cloud" in model.lower():
-                raise RuntimeError("Choose an installed local model from ollama list.")
-            report, path = asyncio.run(evaluate(model, progress, task))
-    except RuntimeError as exc:
+        previous = Report.model_validate_json(compare.read_bytes()) if compare else None
+        if report_path:
+            report = Report.model_validate_json(report_path.read_bytes())
+            path = report_path
+            for row in report.trials:
+                progress(row)
+        else:
+            tasks = selection(suite, task)
+            if list_tasks:
+                for item in tasks:
+                    typer.echo(f"{item.id:12} {item.prompt.strip()}")
+                return
+            with local_models("ollama", BACKEND, model) as names:
+                if model not in names or "cloud" in model.lower():
+                    raise RuntimeError("Choose an installed local model from ollama list.")
+                report, path = asyncio.run(
+                    evaluate(
+                        model,
+                        progress,
+                        task,
+                        suite=suite,
+                        variants=("bash", "hybrid", "kestrel") if shell_comparison else None,
+                    )
+                )
+        for line in reporting.summary(report):
+            typer.echo(line)
+        typer.echo(f"Report: {path}")
+        if previous:
+            for line in reporting.compare(report, previous):
+                typer.echo(line)
+    except (RuntimeError, ValueError, OSError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
-    solved: dict[str, set[str]] = {}
-    for variant in VARIANTS:
-        rows = [r for r in report.trials if r.variant == variant]
-        solved[variant] = {r.task for r in rows if r.verdict == "passed"}
-        seconds = sum(r.seconds for r in rows)
-        calls = sum(r.model_calls for r in rows)
-        tokens = sum(r.tokens for r in rows)
-        typer.echo(
-            f"{variant}: {len(solved[variant])}/{len(rows)} passed in {seconds:.1f}s "
-            f"· {calls} model calls · {tokens:,} tokens"
-        )
-    for other in ("basic", "raw"):
-        gained = solved["kestrel"] - solved[other]
-        lost = solved[other] - solved["kestrel"]
-        typer.echo(f"Kestrel vs {other}: {len(gained)} gained, {len(lost)} lost")
-    typer.echo(f"Report: {path}")

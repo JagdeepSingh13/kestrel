@@ -27,22 +27,44 @@ from kestrel.safety.paths import Workspace
 from kestrel.tools.builtin import BUILTIN_TOOLS
 from kestrel.tools.registry import OutsideError, Tool, ToolContext, ToolRegistry, tool
 
+from . import sandbox, shell_eval
 from .baselines import baseline
 from .grading import Task, check, smoke
+from .repositories import Repo, grade, repositories
 
-type Variant = Literal["raw", "basic", "kestrel", "kestrel-countdown"]
+type Variant = Literal["raw", "basic", "kestrel", "kestrel-countdown", "bash", "hybrid"]
 VARIANTS: tuple[Variant, ...] = ("raw", "basic", "kestrel")
 BACKEND = BUILTIN_PROVIDERS["ollama"]
 TOOLS = ["read_file", "edit_file"]
 LIMITS = Limits(max_steps=10, max_wall_seconds=120)
 
 
-def coding_instructions() -> str:
+REPO_TOOLS = [*TOOLS, "repo_map", "search_files", "list_dir"]
+type Suite = Literal["smoke", "repo", "holdout"]
+
+
+def selection(suite: Suite, task_id: str | None) -> list[Task | Repo]:
+    """Reserve holdout tasks for an explicit request."""
+    tasks: list[Task | Repo] = []
+    if suite == "smoke":
+        tasks.extend(smoke())
+    elif suite in ("repo", "holdout"):
+        tasks.extend(t for t in repositories() if t.holdout == (suite == "holdout"))
+    else:
+        raise RuntimeError("Choose smoke, repo or holdout.")
+    if task_id:
+        tasks = [t for t in tasks if t.id == task_id]
+        if not tasks:
+            raise RuntimeError(f"Unknown {suite} task: {task_id}")
+    return tasks
+
+
+def coding_instructions(repo: bool = False) -> str:
     """Use the packaged coder's file-editing instructions, excluding repository discovery."""
     source = files("kestrel.agents").joinpath("builtin/coder.yaml").read_text("utf8")
     prompt = parse_agent(source, "builtin/coder.yaml").system
     assert prompt
-    return prompt.partition("\n\n")[0]
+    return prompt if repo else prompt.partition("\n\n")[0]
 
 
 class Trial(BaseModel):
@@ -59,6 +81,12 @@ class Trial(BaseModel):
     prompt_hash: str = ""
     unchanged: int = 0
     checks: str | None = None
+    edits: int = 0
+    tool_errors: int = 0
+    failed_checks: int = 0
+    nudges: int = 0
+    repairs: int = 0
+    diagnosis: str = ""
 
     def collect(self) -> None:
         """Measure recorded requests, including interrupted trials."""
@@ -76,8 +104,20 @@ class Trial(BaseModel):
                     ).hexdigest()
             elif event.type == EventType.tool_call:
                 self.tool_calls += 1
-            elif event.type == EventType.tool_result and event.data.get("unchanged"):
-                self.unchanged += 1
+            elif event.type == EventType.nudge:
+                self.nudges += 1
+            elif event.type == EventType.repair:
+                self.repairs += 1
+            elif event.type == EventType.tool_result:
+                failed = bool(event.data.get("is_error"))
+                self.tool_errors += int(failed)
+                self.unchanged += int(bool(event.data.get("unchanged")))
+                if event.data.get("name") == "run_tests":
+                    self.failed_checks += int(failed)
+                    self.checks = "failed" if failed else "passed"
+                elif event.data.get("name") == "edit_file" and not failed:
+                    self.edits += 1
+                    self.checks = "unchecked"
             elif event.type == EventType.run_end:
                 if isinstance(checks := event.data.get("checks"), str):
                     self.checks = checks
@@ -109,6 +149,11 @@ def revision() -> str:
 
 
 class Report(BaseModel):
+    suite: Suite = "smoke"
+    shell_image: str | None = None
+    tools_by_variant: dict[str, list[str]] = {}
+    image: str | None = None
+    tasks: list[str] = []
     version: str = __version__
     profile: Profile
     revision: str = ""
@@ -122,13 +167,30 @@ class Report(BaseModel):
     trials: list[Trial] = []
 
 
-def public_tool(task: Task, root: Path) -> Tool:
+def public_tool(task: Task | Repo, root: Path) -> Tool:
     """Expose only the public cases through the agent tool registry."""
 
-    @tool()
-    def run_tests() -> str:
-        """Run public examples for solution.py."""
-        diagnostic = check(task, root)
+    if isinstance(task, Task):
+
+        @tool()
+        def run_tests() -> str:
+            """Run public examples for solution.py."""
+            diagnostic = check(task, root)
+            if diagnostic != "passed":
+                raise OutsideError(diagnostic)
+            return diagnostic
+
+        return run_tests
+    return repo_tool(task, root)
+
+
+def repo_tool(task: Repo, root: Path) -> Tool:
+    """Use the isolated runner for the visible project checks."""
+
+    @tool(timeout=20)
+    async def run_tests() -> str:
+        """Run the public checks in this workspace."""
+        diagnostic = await grade(task, root)
         if diagnostic != "passed":
             raise OutsideError(diagnostic)
         return diagnostic
@@ -136,7 +198,9 @@ def public_tool(task: Task, root: Path) -> Tool:
     return run_tests
 
 
-async def agent(task: Task, root: Path, profile: Profile, row: Trial, limits: Limits) -> None:
+async def agent(
+    task: Task | Repo, root: Path, profile: Profile, row: Trial, limits: Limits
+) -> None:
     """Use the production runtime with a fixed isolated tool set."""
 
     async def known(name: str, config: ProviderConfig, model: str, cache: ProfileCache) -> Profile:
@@ -144,9 +208,9 @@ async def agent(task: Task, root: Path, profile: Profile, row: Trial, limits: Li
 
     config = AgentConfig(
         name="eval",
-        tools=TOOLS,
+        tools=REPO_TOOLS if isinstance(task, Repo) else TOOLS,
         permissions={"edit_file": "allow"},
-        system=coding_instructions(),
+        system=coding_instructions(isinstance(task, Repo)),
         temperature=0,
         limits=limits,
     )
@@ -180,7 +244,7 @@ async def agent(task: Task, root: Path, profile: Profile, row: Trial, limits: Li
 
 
 async def trial(
-    task: Task,
+    task: Task | Repo,
     variant: Variant,
     profile: Profile,
     *,
@@ -188,11 +252,14 @@ async def trial(
     on_cancel: Callable[[Trial], None] | None = None,
 ) -> Trial:
     """Grade a single attempt in a disposable workspace."""
-    row = Trial(task=task.id, variant=variant)
+    row = Trial(task=task.id, variant=variant, checks="unchecked" if variant != "raw" else None)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "work"
         root.mkdir()
-        (root / "solution.py").write_text(task.source, encoding="utf8")
+        initial = task.workspace() if isinstance(task, Repo) else {"solution.py": task.source}
+        for name, text in initial.items():
+            (root / name).write_text(text, encoding="utf8")
+        tools = REPO_TOOLS if isinstance(task, Repo) else TOOLS
         start = time.monotonic()
         try:
             async with asyncio.timeout(limits.max_wall_seconds):
@@ -202,9 +269,17 @@ async def trial(
                     async with open_provider("ollama", BACKEND) as provider:
                         row.trace = new_run_id()
                         registry = None
+                        if variant in ("bash", "hybrid"):
+                            assert isinstance(task, Repo)
+                            specs = [shell_eval.shell_tool(task, root)]
+                            if variant == "hybrid":
+                                specs.append(BUILTIN_TOOLS["edit_file"])
+                            registry = ToolRegistry(
+                                specs, ToolContext(workspace=Workspace.open(root), env={})
+                            )
                         if variant == "basic":
                             registry = ToolRegistry(
-                                [*(BUILTIN_TOOLS[t] for t in TOOLS), public_tool(task, root)],
+                                [*(BUILTIN_TOOLS[t] for t in tools), public_tool(task, root)],
                                 ToolContext(workspace=Workspace.open(root), env={}),
                             )
                         row.steps, row.stop = await baseline(
@@ -215,20 +290,35 @@ async def trial(
                             registry,
                             limits.max_steps,
                             row.trace,
+                            variant=variant,
                         )
             if row.verdict == "pending":
-                row.verdict = check(task, root, hidden=True)
+                if isinstance(task, Repo):
+                    row.verdict = await grade(task, root, hidden=True)
+                    row.diagnosis = row.verdict
+                else:
+                    row.verdict = check(task, root, hidden=True)
+                    row.diagnosis = row.verdict
+                    if row.verdict == "wrong answer":
+                        row.diagnosis = (
+                            "hidden failure" if check(task, root) == "passed" else "public failure"
+                        )
+                if row.verdict in ("public failure", "wrong answer") and all(
+                    (root / n).read_text("utf8") == v for n, v in initial.items()
+                ):
+                    row.diagnosis = "no change"
         except asyncio.CancelledError:
             row.verdict = row.stop = "cancelled"
             raise
         except TimeoutError:
             row.verdict = "timeout"
             row.stop = "timeout"
-        except ProviderError:
+        except (ProviderError, sandbox.SandboxError):
             row.verdict = "infrastructure error"
         finally:
             row.seconds = round(time.monotonic() - start, 2)
             row.collect()
+            row.diagnosis = row.diagnosis or row.verdict
             if row.stop == "cancelled" and on_cancel:
                 on_cancel(row)
     return row
@@ -239,18 +329,53 @@ async def evaluate(
     progress: Callable[[Trial], None],
     task_id: str | None = None,
     *,
-    variants: tuple[Variant, ...] = VARIANTS,
+    suite: Suite = "smoke",
+    variants: tuple[Variant, ...] | None = None,
     limits: Limits = LIMITS,
 ) -> tuple[Report, Path]:
     """Run a complete paired comparison or a single named task."""
-    tasks = [task for task in smoke() if task_id is None or task.id == task_id]
-    if not tasks:
-        raise RuntimeError(f"Unknown smoke task: {task_id}")
+    tasks = selection(suite, task_id)
+    if variants is None:
+        variants = VARIANTS if suite == "smoke" else ("basic", "kestrel")
+    if not variants or len(set(variants)) != len(variants):
+        raise RuntimeError("Choose distinct variants.")
+    if {"bash", "hybrid"}.intersection(variants):
+        if suite == "smoke":
+            raise RuntimeError("Shell comparisons require repository tasks.")
+        probe_output = await sandbox.run(
+            json.dumps([{}, "bash --version"]),
+            worker_name="bash_worker.txt",
+            image=shell_eval.IMAGE,
+        )
+        if not probe_output:
+            raise RuntimeError("Bash sandbox unavailable.")
+    if suite != "smoke":
+        if "raw" in variants:
+            raise RuntimeError("Raw answers only support single-file smoke tasks.")
+        await sandbox.preflight()
     profile = await probe("ollama", BACKEND.base_url, model)
     if profile.native_tools is False:
         raise RuntimeError(f"{model} lacks native tool support.")
     report = await asyncio.to_thread(_report, profile, variants)
     report.limits = limits
+    report.suite = suite
+    report.tasks = [t.id for t in tasks]
+    if suite != "smoke":
+        report.agent_tools = [*REPO_TOOLS, "run_tests"]
+        report.image = sandbox.IMAGE
+        if {"bash", "hybrid"}.intersection(variants):
+            report.shell_image = shell_eval.IMAGE
+            for variant in variants:
+                report.tools_by_variant[variant] = {
+                    "bash": ["bash"],
+                    "hybrid": ["bash", "edit_file"],
+                }.get(variant, report.agent_tools)
+        report.suite_hash = hashlib.sha256(
+            b"".join(
+                files(__package__).joinpath(name).read_bytes()
+                for name in ("repos.yaml", "worker.txt", "repositories.py", "sandbox.py")
+            )
+        ).hexdigest()
     path = default_data_dir(os.environ) / "evals" / f"{new_run_id()}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -266,14 +391,21 @@ async def evaluate(
             row = await trial(task, variant, profile, limits=limits, on_cancel=save)
             save(row)
             if row.verdict == "infrastructure error":
-                raise RuntimeError(f"Backend error. Incomplete results in {path}")
+                raise RuntimeError(f"Backend or sandbox error. Incomplete results in {path}")
     return report, path
 
 
 def _report(profile: Profile, variants: tuple[Variant, ...]) -> Report:
     package = Path(__file__).resolve().parents[1]
     digest = hashlib.sha256()
-    for source in sorted(package.rglob("*.py")):
+    for source in sorted(
+        [
+            *package.rglob("*.py"),
+            package / "evaluation/worker.txt",
+            package / "evaluation/bash_worker.txt",
+            package / "agents/builtin/coder.yaml",
+        ]
+    ):
         digest.update(str(source.relative_to(package)).encode())
         digest.update(source.read_bytes())
     return Report(

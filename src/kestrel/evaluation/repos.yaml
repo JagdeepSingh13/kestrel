@@ -1,0 +1,152 @@
+- id: routing
+  prompt: >
+    Support tickets tagged with a team sometimes land in the general queue after a CSV import.
+    Ignore surrounding whitespace and case when matching team tags. Preserve the original
+    subject and keep the general fallback for unknown teams.
+  files:
+    inbox.py: |
+      from teams import queue_for
+
+      def dispatch(subject, team):
+          return {"subject": subject, "queue": queue_for(team)}
+    teams.py: |
+      QUEUES = {"sales": "leads", "support": "helpdesk"}
+
+      def queue_for(tag):
+          return QUEUES.get(tag, "general")
+    export.py: |
+      def format_ticket(ticket):
+          return ticket["queue"] + ": " + ticket["subject"]
+  public:
+    - [inbox.dispatch, [Demo, ' Sales '], {subject: Demo, queue: leads}]
+  regression:
+    - [inbox.dispatch, [Invoice, support], {subject: Invoice, queue: helpdesk}]
+    - [inbox.dispatch, [Other, marketing], {subject: Other, queue: general}]
+  hidden:
+    - [inbox.dispatch, [' A ', "\tSUPPORT\n"], {subject: ' A ', queue: helpdesk}]
+    - [inbox.dispatch, [Question, ''], {subject: Question, queue: general}]
+
+- id: archive
+  prompt: >
+    Add an optional include_archived=False argument to both list_titles and search.
+    Default views must hide archived documents. When enabled, include them without
+    bypassing case-insensitive substring search. Missing archived flags mean active.
+    Preserve input order and existing callers.
+  files:
+    api.py: |
+      from catalog import list_titles
+
+      def search(records, query):
+          return [name for name in list_titles(records) if query.lower() in name.lower()]
+    catalog.py: |
+      def list_titles(records):
+          return [record["title"] for record in records]
+    display.py: |
+      def heading(count):
+          return f"Documents ({count})"
+  public:
+    - [catalog.list_titles, [[{title: One}, {title: Two, archived: true}]], [One]]
+    - [api.search, [[{title: One, archived: true}], one, true], [One]]
+  regression:
+    - [api.search, [[{title: One}, {title: Two}], W], [Two]]
+    - [catalog.list_titles, [[]], []]
+  hidden:
+    - [api.search, [[{title: A, archived: true}, {title: AB, archived: false}], a], [AB]]
+    - [catalog.list_titles, [[{title: Z, archived: true}, {title: A}], true], [Z,A]]
+    - [api.search, [[{title: A, archived: true}, {title: B}], b, true], [B]]
+
+- id: cache
+  prompt: >
+    A dashboard shows a previous customer's filters after another call. Each call to
+    build_view must start with only its own filters. Editing a returned view must not
+    affect a later view. Keep merging defaults and per-request overrides.
+  files:
+    dashboard.py: |
+      from filters import combine
+
+      def build_view(defaults, overrides):
+          return {"filters": combine(defaults, overrides)}
+    filters.py: |
+      def combine(defaults, overrides, result={}):
+          result.update(defaults)
+          result.update(overrides)
+          return result
+    labels.py: |
+      def caption(view):
+          return ", ".join(sorted(view["filters"]))
+  public:
+    - [dashboard.build_view, [{}, {region: east}], {filters: {region: east}}]
+    - [dashboard.build_view, [{}, {}], {filters: {}}]
+  regression:
+    - [dashboard.build_view, [{page: 1}, {page: 2}], {filters: {page: 2}}]
+  hidden:
+    - [dashboard.build_view, [{sort: asc}, {page: 0}], {filters: {sort: asc, page: 0}}]
+    - [dashboard.build_view, [{sort: desc}, {}], {filters: {sort: desc}}]
+
+- id: slugs
+  holdout: true
+  prompt: >
+    Consolidate duplicated URL slug logic in the existing shared slug function.
+    Both article and author URLs should call it, lowercasing and joining whitespace
+    separated words with one hyphen. Keep punctuation, existing hyphens and URL prefixes.
+  files:
+    articles.py: |
+      def url(title):
+          return "/posts/" + title.lower().replace(" ", "-")
+    authors.py: |
+      def url(name):
+          return "/people/" + name.strip().lower().replace(" ", "-")
+    shared.py: |
+      def slug(text):
+          return text.lower().replace(" ", "-")
+
+      def site_name():
+          return "News"
+  public:
+    - [articles.url, ['  New   post '], /posts/new-post]
+    - [authors.url, ["Sam\tLee"], /people/sam-lee]
+  regression:
+    - [articles.url, [Hello World], /posts/hello-world]
+    - [authors.url, [Ada], /people/ada]
+    - [shared.site_name, [], News]
+  hidden:
+    - [shared.slug, ["  X--Y\nZ! "], x--y-z!]
+    - [authors.url, ['  '], /people/]
+    - [articles.url, [Check], /posts/probe, shared.slug]
+    - [authors.url, [Check], /people/probe, shared.slug]
+
+- id: retries
+  holdout: true
+  prompt: >
+    Finish the retry scheduler. Retry only HTTP 429 and 500 through 599, at attempt
+    indices 0 through 3. Delay in seconds is base times two to the attempt power,
+    capped at 30. Return None when no retry is allowed. Keep zero delay valid.
+  files:
+    jobs.py: |
+      from policy import delay
+
+      def next_job(status, attempt, base=2):
+          wait = delay(status, attempt, base)
+          if not wait:
+              return None
+          return {"wait": wait, "attempt": attempt + 1}
+    policy.py: |
+      def delay(status, attempt, base):
+          if status >= 500:
+              return base
+          return None
+    metrics.py: |
+      def failed(status):
+          return status >= 400
+  public:
+    - [jobs.next_job, [429, 1], {wait: 4, attempt: 2}]
+    - [jobs.next_job, [503, 4], null]
+  regression:
+    - [jobs.next_job, [200, 0], null]
+    - [jobs.next_job, [500, 0], {wait: 2, attempt: 1}]
+  hidden:
+    - [jobs.next_job, [599, 3, 8], {wait: 30, attempt: 4}]
+    - [jobs.next_job, [502, 2, 0], {wait: 0, attempt: 3}]
+    - [jobs.next_job, [600, 1], null]
+    - [jobs.next_job, [500, -1], null]
+    - [jobs.next_job, [400, 2], null]

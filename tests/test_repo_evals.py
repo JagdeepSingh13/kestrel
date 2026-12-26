@@ -1,0 +1,177 @@
+"""Repository suite acceptance tests. Only the live tests start containers."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from kestrel.cli.app import app
+from kestrel.evaluation import reporting, runner, sandbox
+from kestrel.evaluation.repositories import Repo, grade, repositories
+from kestrel.providers.profiles import Profile
+
+DOCKER_CONFIG = os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker"))
+
+FIXES = {
+    "routing": {
+        "teams.py": """QUEUES = {"sales":"leads","support":"helpdesk"}
+def queue_for(tag):
+    return QUEUES.get(tag.strip().lower(),"general")
+"""
+    },
+    "archive": {
+        "api.py": """from catalog import list_titles
+def search(records, query, include_archived=False):
+    return [t for t in list_titles(records,include_archived) if query.lower() in t.lower()]
+""",
+        "catalog.py": """def list_titles(records,include_archived=False):
+    return [r['title'] for r in records if include_archived or not r.get('archived')]
+""",
+    },
+    "cache": {
+        "filters.py": """def combine(defaults, overrides):
+    return {**defaults, **overrides}
+"""
+    },
+    "slugs": {
+        "shared.py": """def slug(text):
+    return '-'.join(text.lower().split())
+def site_name():
+    return "News"
+""",
+        "authors.py": """from shared import slug
+def url(name):
+    return '/people/'+slug(name)
+""",
+        "articles.py": """import shared
+def url(title):
+    return '/posts/'+shared.slug(title)
+""",
+    },
+    "retries": {
+        "jobs.py": """from policy import delay
+def next_job(status,attempt,base=2):
+    wait=delay(status,attempt,base)
+    return None if wait is None else {'wait':wait,'attempt':attempt+1}
+""",
+        "policy.py": """def delay(status,attempt,base):
+    if (status==429 or 500<=status<600) and 0<=attempt<=3:
+        return min(30,base*2**attempt)
+""",
+    },
+}
+
+
+def populate(repo: Repo, root: Path) -> None:
+    for name, content in repo.workspace().items():
+        (root / name).write_text(content, encoding="utf8")
+
+
+def test_split_and_list():
+    assert len(runner.selection("smoke", None)) == 5
+    dev = {r.id for r in runner.selection("repo", None)}
+    held = {r.id for r in runner.selection("holdout", None)}
+    assert len(dev) == 3 and len(held) == 2 and dev | held == set(FIXES)
+    with pytest.raises(RuntimeError):
+        runner.selection("repo", "slugs")
+    result = CliRunner().invoke(app, ["eval", "--suite", "repo", "--list"])
+    assert result.exit_code == 0 and "routing" in result.output and "slugs" not in result.output
+
+
+async def test_hidden_and_regression_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = repositories()[0]
+    populate(repo, tmp_path)
+    assert "marketing" in (tmp_path / "test_project.py").read_text()
+    assert "Question" not in str(repo.workspace())
+    payloads: list[str] = []
+
+    async def fake(payload: str) -> str:
+        payloads.append(payload)
+        groups = [
+            [{"value": c.expected} for c in cases] for cases in [repo.regression, repo.public]
+        ]
+        if len(payloads) == 2:
+            groups.append([{"value": None}, {"value": None}])
+        elif len(payloads) == 3:
+            groups[0][0] = {"value": None}
+        return json.dumps(groups)
+
+    monkeypatch.setattr(sandbox, "run", fake)
+    assert await grade(repo, tmp_path) == "passed"
+    assert "Question" not in payloads[0]
+    assert await grade(repo, tmp_path, hidden=True) == "hidden failure"
+    assert "Question" in payloads[1]
+    assert (await grade(repo, tmp_path)).startswith("regression")
+    (tmp_path / "test_project.py").write_text("pass")
+    assert await grade(repo, tmp_path, hidden=True) == "modified tests or documentation"
+    assert len(payloads) == 3
+
+
+def test_offline_comparison(tmp_path: Path):
+    profile = Profile(model="fake", backend="local")
+    new = runner.Report(
+        profile=profile,
+        variants=("kestrel",),
+        suite_hash="v1",
+        tasks=["routing", "cache"],
+        suite="repo",
+        trials=[
+            runner.Trial(
+                task="routing", variant="kestrel", verdict="passed", tokens=123, failed_checks=1
+            ),
+            runner.Trial(task="cache", variant="kestrel", verdict="cancelled"),
+        ],
+    )
+    old = new.model_copy(deep=True)
+    old.trials[0].verdict = "public failure"
+    old.trials[1].verdict = "passed"
+    old.trials[0].tokens = 404
+    left, right = tmp_path / "new.json", tmp_path / "old.json"
+    left.write_text(new.model_dump_json())
+    right.write_text(old.model_dump_json())
+    result = CliRunner().invoke(app, ["eval", "--report", str(left), "--compare", str(right)])
+    assert result.exit_code == 0, result.output
+    assert "Incomplete" in result.output and "1 gained, 0 lost" in result.output
+    assert "-281 tokens" in result.output and "1/1" in result.output
+    old.suite_hash = "changed"
+    with pytest.raises(ValueError):
+        reporting.compare(new, old)
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("repo", repositories(), ids=lambda r: r.id)
+async def test_docker_fixtures(repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DOCKER_CONFIG", DOCKER_CONFIG)
+    populate(repo, tmp_path)
+    assert (await grade(repo, tmp_path)).startswith("public failure")
+    assert await grade(repo, tmp_path, hidden=True) == "public failure"
+    for name, code in FIXES[repo.id].items():
+        (tmp_path / name).write_text(code)
+    assert await grade(repo, tmp_path, hidden=True) == "passed"
+
+
+async def test_bash_workspace_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from kestrel.core.types import ToolCall
+    from kestrel.evaluation.shell_eval import shell_tool
+    from kestrel.safety.paths import Workspace
+    from kestrel.tools.registry import ToolContext, ToolRegistry
+
+    task = repositories()[0]
+    tmp_path = tmp_path / "work"
+    tmp_path.mkdir()
+    populate(task, tmp_path)
+
+    async def action(payload: str, *, worker_name: str, image: str) -> str:
+        sources, command = json.loads(payload)
+        assert command == "edit" and worker_name == "bash_worker.txt"
+        sources["teams.py"] = "changed"
+        return json.dumps([0, "", sources])
+
+    monkeypatch.setattr(sandbox, "run", action)
+    registry = ToolRegistry(
+        [shell_tool(task, tmp_path)], ToolContext(workspace=Workspace.open(tmp_path), env={})
+    )
+    result = await registry.execute(ToolCall(id="1", name="bash", arguments={"command": "edit"}))
+    assert not result.is_error and (tmp_path / "teams.py").read_text() == "changed"

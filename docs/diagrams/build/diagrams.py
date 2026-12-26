@@ -1261,6 +1261,71 @@ def coder() -> Diagram:
     return d
 
 
+def evaluation() -> Diagram:
+    """Paired trials, independent grading and an example outcome."""
+    d = Diagram("evaluation", clean=True)
+    d.card(
+        "task",
+        0,
+        0,
+        280,
+        164,
+        "1. Pick a task",
+        "Five quick fixes, three\npractice projects or two\nreserved projects.",
+    )
+    d.card(
+        "run",
+        320,
+        0,
+        280,
+        164,
+        "2. Run each agent",
+        "Same local model, fresh\nfiles and equal limits.\nOne attempt at a time.",
+    )
+    d.card(
+        "grade",
+        640,
+        0,
+        280,
+        164,
+        "3. Grade the files",
+        "Check old behavior, the\nreported issue and cases\nthe model never saw.",
+    )
+    d.card(
+        "example",
+        640,
+        220,
+        280,
+        164,
+        "Example",
+        "A fix passes the example\nbut fails a hidden case.\nThe task stays unsolved.",
+    )
+    d.card(
+        "report",
+        320,
+        220,
+        280,
+        164,
+        "4. Save results",
+        "Keep the verdict, tool\nerrors, tokens and trace\nfor each attempt.",
+    )
+    d.card(
+        "compare",
+        0,
+        220,
+        280,
+        164,
+        "5. Compare",
+        "Match completed tasks.\nShow gains, losses and\nthe cost of each change.",
+    )
+    d.arrow("task", "run")
+    d.arrow("run", "grade")
+    d.arrow("grade", "example")
+    d.arrow("example", "report")
+    d.arrow("report", "compare")
+    return d
+
+
 def all_diagrams() -> list[Diagram]:
     return [
         harness(),
@@ -1281,6 +1346,7 @@ def all_diagrams() -> list[Diagram]:
         ladder(),
         sessions_mcp(),
         coder(),
+        evaluation(),
     ]
 
 

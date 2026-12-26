@@ -14,16 +14,20 @@ from kestrel.safety.redact import Redactor
 from kestrel.tools.registry import ToolRegistry
 
 from .grading import Task
+from .repositories import Repo
+from .shell_eval import CHECK
 
 
 async def baseline(
-    task: Task,
+    task: Task | Repo,
     root: Path,
     provider: Provider,
     model: str,
     registry: ToolRegistry | None,
     steps: int,
     run_id: str,
+    *,
+    variant: str = "basic",
 ) -> tuple[int, str]:
     """Record the same prompt and response events as a Kestrel trace."""
     bus = EventBus(run_id)
@@ -33,7 +37,15 @@ async def baseline(
         Message(role=Role.system, content="Solve the task using the available tools."),
         Message(role=Role.user, content=task.instruction),
     ]
+    if variant in ("bash", "hybrid"):
+        messages[-1] = Message(
+            role=Role.user,
+            content=task.instruction.replace(
+                "Use run_tests for public checks.", f"Run public checks with {CHECK}."
+            ),
+        )
     if registry is None:
+        assert isinstance(task, Task)
         prompt = (
             f"{task.instruction}\nReturn only the complete corrected Python file.\n{task.source}"
         )
@@ -46,7 +58,7 @@ async def baseline(
             EventType.run_start,
             0,
             {
-                "agent": "basic" if registry else "raw",
+                "agent": variant if registry else "raw",
                 "task": task.instruction,
                 "kestrel_version": __version__,
                 "model": model,

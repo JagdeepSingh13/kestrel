@@ -1,0 +1,19 @@
+# Runs inside the disposable container. Only the fixture files survive each action.
+import json, pathlib, subprocess, sys
+
+sources, command = json.load(sys.stdin)
+for name, content in sources.items():
+    pathlib.Path(name).write_text(content)
+print("ready", flush=True)
+with open("/work/.output", "w+") as output:
+    result = subprocess.run(["/bin/bash", "-c", command], stdout=output,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    output.seek(0)
+    observation = output.read(6000)
+updates = {}
+for name in sources:
+    path = pathlib.Path(name)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
+        raise ValueError("expected regular project file")
+    updates[name] = path.read_text()
+print(json.dumps([result.returncode, observation, updates]))

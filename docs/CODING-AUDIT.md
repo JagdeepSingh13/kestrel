@@ -166,3 +166,36 @@ policy is now the default for the coder and `kestrel` eval variant. The previous
 behavior remains available as `kestrel-countdown` for internal paired tests.
 The next useful measurements are failures after unchanged edits and disagreements
 between public checks and the independent grade.
+
+## M6.2 and M6.3 development baseline
+
+One local Qwen3 8B run per agent per issue, 16K context, thinking off,
+temperature zero, ten calls and 120 seconds per attempt. Same six tools for
+both agents. The two reserved projects were checked with reference solutions
+only. The raw baseline requires one file and stays on the smoke suite.
+
+| Agent | Routing | Archive | Cache | Calls | Tokens | Seconds |
+|---|---|---|---|---:|---:|---:|
+| Basic | Passed | Regression | No change | 28 | 29,874 | 74.5 |
+| Kestrel | Passed | No change | Passed | 28 | 36,261 | 82.4 |
+
+Local report `20261226-192911-5192`. The basic archive edit introduced a
+syntax error. Kestrel reproduced the archive issue but left the files unchanged.
+On routing and cache Kestrel observed a failed check before solving the task.
+Reproduction counts as a failed check, so this does not isolate the effect of
+nudges or recovery. One extra solve on three tasks cannot establish general uplift.
+
+During setup the earlier issue descriptions led to both agents scoring zero
+on all three tasks (report `20261226-192706-54df`). Several responses only
+explained the issue or guessed a workspace folder. We added an explicit request
+to implement the issue in the current directory to every repository task.
+The suite fingerprint changed. Treat the earlier run as a separate pilot.
+
+## M6.4 Bash and hybrid comparison
+
+Local report `20261226-193512-a23b`, Qwen3 8B, three development issues,
+one attempt each. Bash used 9 model calls and 3,847 tokens, hybrid used 11
+and 6,743, and Kestrel used 28 and 36,261. Kestrel solved routing and cache.
+All three missed archive. All six experimental attempts left source unchanged.
+The comparisons include differences in prompting, continuation and public
+test feedback. The two plain agents shared the same native tool loop.

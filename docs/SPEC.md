@@ -517,11 +517,31 @@ Record the agent, Kestrel version, base model digest when known, configured ladd
   Reports include source and suite fingerprints, first prompt hash, settings, timings,
   model requests, tool calls, unchanged edit counts and reported token totals.
 
-### M6.2 to M6.5: Planned evaluation work
-- M6.2: failure analysis, token costs and richer trace comparisons.
-- M6.3: keep five smoke tasks as default. Cap the total at ten tasks including
-  holdouts. Run sequentially with one model loaded. Repeats are opt-in.
-- M6.4: ablate repairs, prompts and nudges individually.
+### M6.2 and M6.3: Diagnostics and small projects
+- Keep smoke as default. Run three development tasks with `--suite repo`
+  and two reserved tasks only with `--suite holdout`. Ten tasks total.
+- One local model, sequential trials, one attempt per variant. Basic and Kestrel
+  get identical tools including directory listing, search and repository mapping.
+  Each gets ten calls and 120 seconds. Independent grading follows that deadline.
+- Repository grading uses pinned offline Docker containers. No host mounts, external
+  network, host credentials or host execution of submissions. A read-only root,
+  temporary work area, unprivileged UID and CPU, memory, process, time and output
+  limits bound each check. No image pull or fallback to host Python.
+- The public tool checks existing behavior and the issue. Final grading also checks
+  hidden inputs. Expected results stay in the host grader. Preserve public fixtures.
+- Record public failures, unchanged edits, repairs, nudges, tool errors and independent
+  verdicts. `--report PATH` reads offline. `--compare PATH` pairs matching completed
+  trials by task and variant, checking model identity, suite, budget and image.
+  See [the evaluation walkthrough](diagrams/evaluation.md).
+
+### M6.4: Repository tool comparisons
+- `--suite repo --shell-comparison` runs Bash, Bash plus structured editing,
+  and Kestrel sequentially, using the same issue snapshots, limits and grader.
+- The experimental agents share a plain native tool loop. Each Bash command
+  runs in a disposable, offline Python and Bash container. Existing fixture
+  files persist between calls. No host directories are mounted.
+
+### M6.5: Planned evaluation work
 - M6.5: optional external benchmark adapters. Keep large downloads out of defaults.
 
 ### M7: Memory + context upgrades

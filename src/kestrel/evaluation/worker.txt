@@ -1,0 +1,28 @@
+# Executed only inside the disposable image. Each group has fresh module state.
+import contextlib, importlib, json, os, sys
+from pathlib import Path
+
+sources, groups = json.load(sys.stdin)
+for name, text in sources.items():
+    Path(name).write_text(text)
+sys.path.append("/work")
+print("ready", flush=True)
+results = []
+with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink):
+    for calls in groups:
+        for name in sources:
+            sys.modules.pop(name[:-3], None)
+        group = []
+        for target, args, probe in calls:
+            try:
+                if probe:
+                    sys.modules.pop(target.split(".")[0], None)
+                    module, attr = probe.split(".")
+                    setattr(importlib.import_module(module), attr, lambda text: "probe")
+                module, attr = target.split(".")
+                value = getattr(importlib.import_module(module), attr)(*args)
+                group.append({"value": json.loads(json.dumps(value, allow_nan=False))})
+            except BaseException as exc:
+                group.append({"error": type(exc).__name__})
+        results.append(group)
+print(json.dumps(results))

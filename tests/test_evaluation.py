@@ -260,3 +260,57 @@ async def test_cancelled_check_preserves_trace_and_clears_pass(
     (row,) = saved
     assert row.verdict == "cancelled" and row.trace
     assert row.checks == "unchecked" and row.model_calls == 2
+
+
+@pytest.mark.parametrize("variant", ["basic", "kestrel"])
+async def test_repo_attempt_and_diagnostics(
+    variant: runner.Variant, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from kestrel.evaluation.repositories import Repo, repositories
+
+    task = repositories()[0]
+    observed: list[bool] = []
+
+    async def grade(repo: Repo, root: Path, *, hidden: bool = False) -> str:
+        observed.append(hidden)
+        if "tag.strip()" in (root / "teams.py").read_text():
+            return "passed"
+        return "public failure"
+
+    monkeypatch.setattr(runner, "grade", grade)
+    call = FakeProvider.tool_call
+    fake = FakeProvider(
+        [
+            call("run_tests"),
+            call("read_file", {"path": "teams.py"}, call_id="2"),
+            call(
+                "edit_file",
+                {
+                    "path": "teams.py",
+                    "old_text": "get(tag,",
+                    "new_text": "get(tag.strip().lower(),",
+                },
+                call_id="3",
+            ),
+            call("run_tests", call_id="4"),
+            FakeProvider.text("Done."),
+        ]
+    )
+    install_backend(monkeypatch, tmp_path, fake)
+    row = await runner.trial(task, variant, Profile(backend="local", model="test"))
+    assert observed == [False, False, True]
+    assert row.verdict == row.checks == "passed"
+    assert row.failed_checks == row.edits == row.tool_errors == 1
+    assert {t.name for t in fake.calls[0].tools} == {*runner.REPO_TOOLS, "run_tests"}
+    assert "solution.py" not in str(fake.calls[0].messages)
+
+
+async def test_repo_preflight_before_inference(monkeypatch: pytest.MonkeyPatch):
+    async def missing() -> None:
+        raise runner.sandbox.SandboxError("offline")
+
+    monkeypatch.setattr(runner.sandbox, "preflight", missing)
+    with pytest.raises(runner.sandbox.SandboxError, match="offline"):
+        await runner.evaluate("mock", lambda row: None, suite="repo")
+    with pytest.raises(RuntimeError, match="Raw answers"):
+        await runner.evaluate("mock", lambda row: None, suite="repo", variants=("raw",))

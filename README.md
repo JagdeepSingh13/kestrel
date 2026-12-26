@@ -201,16 +201,7 @@ Run `kestrel eval` for Qwen3 8B or `kestrel eval --model NAME` for another insta
 Ollama model with native tool support. The command runs 15 attempts sequentially.
 It starts Ollama if needed and shuts down only the server it started.
 
-```mermaid
-flowchart LR
-    T[Five small Python bugs] --> R[One full source answer]
-    T --> B[Basic tool loop]
-    T --> K[Kestrel runtime]
-    R --> G[Public and hidden checks]
-    B --> G
-    K --> G
-    G --> P[Paired results]
-```
+[![How paired evaluations work](docs/diagrams/img/evaluation.svg)](docs/diagrams/evaluation.md)
 
 Every attempt gets a clean temporary folder. The raw model sees the full source.
 Each task names its only file. Both agents get file reading, editing and public checks, with
@@ -226,6 +217,41 @@ to inspect an attempt. The public check status and independent grade can differ
 because the grader also checks hidden examples.
 Each task moves the score by 20 percentage points. Use this as a smoke test for
 small fixes. It cannot establish general coding performance or reliable speed ratios.
+
+### Try a small repository
+
+Run `kestrel eval --suite repo --list` to see three practice issues without
+starting a model. The agents must find the relevant code. Each project has
+three Python modules, public tests and a short README. Only the basic loop
+and Kestrel run here. The raw baseline can only return one file.
+
+Start Docker Desktop or Docker Engine. Pull the pinned Python 3.12 Alpine image once.
+
+```sh
+docker pull python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
+kestrel eval --suite repo --task routing
+kestrel eval --suite repo
+```
+
+Each check runs in a disposable container with no network or host mounts.
+The evaluator sends module contents and inputs, then compares returned values
+locally. It rejects edits to tests or documentation. No automatic downloads.
+Keep `kestrel eval --suite holdout` for a final check on two reserved projects.
+All ten tasks are small synthetic examples. Holdouts are shipped locally and
+stay useful only if you avoid tuning on them.
+
+### Review results offline
+
+```sh
+kestrel eval --report new.json
+kestrel eval --report new.json --compare old.json
+```
+
+Use the JSON paths printed after a run. Look for unchanged files, broken existing
+behavior, failed public or hidden cases, and attempts that recovered after a
+failed check. Compare matching models and suites. Only shared, completed tasks
+count toward gains and losses. Timeouts are failures. A trace ID lets you see
+which actions led to a result with `kestrel trace ID`.
 
 ## What's next
 
@@ -365,7 +391,8 @@ Use the redacted run log for inspection. See the [runtime walkthrough](docs/diag
 | M5.9 | Run settings, offline comparison and JSON summaries | done |
 | M6.0–6.1 | Local coding smoke suite and paired baselines | done |
 | M6.1.5 | [Edit reliability, budget handling and test status](docs/CODING-AUDIT.md) | done |
-| M6.2+ | Evaluation diagnostics, memory, tests from runs (`/keep`), autotune, recipes | |
+| M6.2–6.3 | [Evaluation diagnostics and five repository tasks](docs/diagrams/evaluation.md) | done |
+| M6.4+ | Agent comparisons, memory, tests from runs (`/keep`), autotune, recipes | |
 
 Full design: [docs/SPEC.md](docs/SPEC.md). Words used in this project: [GLOSSARY.md](GLOSSARY.md).
 
@@ -377,3 +404,18 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 [Apache-2.0](LICENSE)
+
+### Compare Bash and structured editing
+
+Run `kestrel eval --suite repo --shell-comparison` to try Bash alone, Bash with
+`edit_file`, and the Kestrel coder on the same three issues. Docker needs the
+grading image above and this Bash-capable Python image, pulled once:
+
+```sh
+docker pull python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+```
+
+Each Bash call gets a fresh, offline container. Changes to existing fixture
+files persist between calls. Extra files and shell state last for one call.
+The two experimental agents use the same native tool loop and public test command.
+The independent grader checks all three agents' final files.
