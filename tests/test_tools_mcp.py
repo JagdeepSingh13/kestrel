@@ -139,6 +139,7 @@ def test_an_agent_uses_an_mcp_tool_through_the_shell(
         connect=lambda name, cfg, log: Client(server),
     )
     shell.run()
+    assert "server__tool" in str(fake.calls[0].messages)
     tool_sent = [m.content for m in fake.calls[1].messages if m.role is Role.tool]
     assert tool_sent[0] is not None and tool_sent[0].startswith('<untrusted source="demo__add')
     assert "\n7\n" in tool_sent[0]

@@ -138,12 +138,12 @@ class CliFrontend:
             case EventType.nudge:
                 self._stop_spinner()
                 self._before_nudge = self._reply
-                why = (
-                    "its tool failed and it stopped"
-                    if data.get("kind") == "after_failure"
-                    else "it said it would act but called no tool"
-                )
-                err_console.print(Text(f"  ↻ {why}; asked it to go on", style="dim"))
+                why = {
+                    "empty": "Empty reply",
+                    "after_failure": "Tool failed and the model stopped",
+                    "promise": "Action announced without a tool call",
+                }.get(_str(data.get("kind")), "Incomplete reply")
+                err_console.print(Text(f"  ↻ {why}. Retrying once.", style="dim"))
             case EventType.step_up:
                 self._stop_spinner()
                 why = _str(data.get("reason")).replace("_", " ")
@@ -184,6 +184,7 @@ class CliFrontend:
                 if (
                     self.box is None
                     or data.get("tool_calls")
+                    or data.get("checks")
                     or data.get("stopped_reason") != "final"
                 ):
                     err_console.print(_run_summary(event), highlight=False)
@@ -476,6 +477,7 @@ def _run_summary(event: Event) -> Text:
     reason = _str(data.get("stopped_reason"))
     tokens = _int(data.get("prompt_tokens")) + _int(data.get("completion_tokens"))
     parts = [
+        *([f"tests {data['checks']}"] if data.get("checks") else []),
         f"{data.get('steps')} steps",
         *_model_split(data.get("by_model")),
         f"{data.get('tool_calls')} tools",

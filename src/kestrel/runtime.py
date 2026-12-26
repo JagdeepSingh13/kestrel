@@ -125,11 +125,12 @@ async def execute(
     profile: Profile,
     cache: ProfileCache,
     load_profile: LoadProfile,
-    confirm: Confirm,
+    confirm: Confirm = _deny,
     approve: Approve = _decline,
     ask: Callable[[str], Awaitable[str]] | None = None,
     on_event: Callable[[Event], None] | None = None,
     warn: Callable[[str], None] = lambda _: None,
+    coding_last_turn: bool | None = None,
     extra_tools: Callable[[EventBus], list[Tool] | None] | None = None,
     conversation: ContextManager | None = None,
     think: bool | None = False,
@@ -178,7 +179,7 @@ async def execute(
         )
         context = conversation or ContextManager(None)
         notes = [today_note(date.today())]
-        if extra:
+        if extra and agent.mcp:
             notes.append(outside_paths_note(workspace.root))
         context.system_prompt = "\n\n".join(
             [agent.system or DEFAULT_SYSTEM_PROMPT, *notes, UNTRUSTED_RULE]
@@ -242,6 +243,9 @@ async def execute(
                 result = await run_agent(
                     task,
                     ladder=ladder,
+                    coding_last_turn=agent.name == "coder"
+                    if coding_last_turn is None
+                    else coding_last_turn,
                     labels={
                         "agent": agent.name,
                         "base_model_digest": profile.digest,

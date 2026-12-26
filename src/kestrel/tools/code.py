@@ -32,8 +32,10 @@ def repo_map(
     path: Annotated[str, Field(description="Folder to outline.")] = ".",
 ) -> str:
     """Outline a code folder: its files, and in Python files the functions and classes
-    with their arguments and methods. Use it first to find where things are."""
+    with their arguments and methods. Use read_file directly for known files."""
     folder = ctx.workspace.resolve(path)
+    if folder.is_file():
+        raise ToolError(f"{path} is a file. Use read_file for its contents.")
     if not folder.is_dir():
         raise ToolError(f"{path} is not a folder")
     files = _files(folder)

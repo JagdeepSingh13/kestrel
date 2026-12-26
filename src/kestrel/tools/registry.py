@@ -96,6 +96,10 @@ class ToolError(Exception):
     outside data."""
 
 
+class UnchangedEditError(ToolError):
+    """The normalized edit would write the same bytes."""
+
+
 def tool(
     *,
     permission: Permission = "allow",
@@ -190,6 +194,8 @@ class ToolRegistry:
                 output = await _call(found.fn, kwargs)
         except TimeoutError:
             return _error(call, f"{call.name} took longer than {found.timeout:g}s and was stopped")
+        except UnchangedEditError as exc:
+            return _error(call, str(exc)).model_copy(update={"unchanged": True})
         except (PathNotAllowedError, ToolError) as exc:
             return _error(call, str(exc))
         except OutsideError as exc:

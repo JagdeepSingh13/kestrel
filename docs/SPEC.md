@@ -230,7 +230,7 @@ For every model response:
 - 5 times: stop run with `stopped_reason="loop"`.
 - No progress (no new tool results) for N steps: same treatment.
 
-### 5.4 Tool pruning (M6)
+### 5.4 Tool pruning (M7)
 If an agent has more than `max_tools_in_prompt` (default 8) tools, embed tool descriptions once and include only top-k relevant tools per step based on the latest user goal + last observation.
 
 ### 5.5 Constrained decoding (M4)
@@ -290,7 +290,7 @@ Budget rules:
 - Token counting: approximate (chars / 3.5) in v0.1; pluggable tokenizer later.
 - Reserve `response_reserve` tokens (default 1024).
 - Tool results longer than `max_tool_result_tokens` (default 1500) are truncated with a marker and the full result stored in the event log, retrievable via a `read_tool_output(id, offset)` tool (M4).
-- When history overflows: drop oldest tool results first, then oldest turns. M6 adds LLM summarization of dropped turns.
+- When history overflows: drop oldest tool results first, then oldest turns. M7 adds LLM summarization of dropped turns.
 - Never drop: system prompt, the original user goal, the most recent assistant message and its tool results.
 
 ---
@@ -408,7 +408,7 @@ Each milestone ends with: passing tests, ruff + pyright clean, README section up
 Found by the owner chatting with qwen3:8b: Ollama ran it with a 4096-token window (its default under 23 GiB of VRAM) while the status line said 16K; the model could not append to a file (no tool for it, `write_file` refused) and twice ended a turn with "Let me do that for you." and no call; tool `ERROR:` results were not flagged as errors.
 - **Window:** the status line shows the window really used ("of 4K (backend loaded it small: /profile)"); the first-message warning (from a fresh probe; a banner warning from the cached profile was dropped after a live test showed it stale once Ollama was restarted), `/profile` and the trace summary give the fix (`OLLAMA_CONTEXT_LENGTH=16384 ollama serve`). Kestrel cannot raise it itself: Ollama's `/v1` never sends `num_ctx`, so a model loaded bigger would be reloaded at the default.
 - **File tools:** `search_files`, `append_file`, `edit_file` (section 8.3); `append_file` and `edit_file` results show the changed lines numbered, `write_file` reports line counts (was, now). Edits keep line endings (CRLF stays CRLF), refuse files that are not UTF-8, and deleting whole lines leaves no gap.
-- **Nudge** (`reliability/nudge.py`): a reply with no tool call whose last three sentences announce an action ("let me", "I'll", "I will", "I'm going to", "now I", "next I"; not "let me know", "I'll be happy", "I hope", not a question) gets one note per run and another try. `nudge` event.
+- **Nudge** (`reliability/nudge.py`) gives one retry if the closing sentence commits to a concrete tool action. Questions, requests for input, conditional offers and polite closings pass through. An empty reply and the after-failure retry share the same one-retry budget. A denied tool call suppresses all three triggers on the next reply.
 - **Trace summary** above the timeline: how the run ended and why, model and backend, window and fullest prompt, trims, failed calls, repairs, warnings, nudges, tokens and time. The `profile` event carries `wanted_window`.
 - **Read before changing** (after the owner's chat, where qwen3 edited `sales.csv` from memory and the owner approved an edit that could not match): `edit_file`, and `write_file` with `overwrite=true`, need the file read in this conversation (any read, even part of it) and unchanged since (modification time and size). A read whose result was later trimmed from the prompt still counts; a wrong `old_text` then fails as before. `Toolbox.precheck(call)` runs before the permission gate, so a call that cannot work is answered with an error and the user is never asked. The memory of read files lives for the shell conversation, is cleared by `/clear`, and rolls back with a dropped turn.
 - **Today's date** is added to the system prompt each turn ("Today is Thursday, 2026-11-12 ..."): the model wrote 2023 for dates given without a year.
@@ -418,7 +418,7 @@ Found by the owner chatting with qwen3:8b: Ollama ran it with a 4096-token windo
 ### M4.3: Lessons from harness research
 Sources: CMU, "Better Harnesses, Smaller Models" (arXiv 2607.08938): most gains came from added instructions (86% of winning harnesses), new tools (43%) and fewer tools (29%); sub-agents never helped small models; gains were smallest for the weakest (8B) model and for varied tasks. Hookele (a small model on Terminal-Bench 2.0): delete scaffolding before adding, head-and-tail output caps, failures shown verbatim, one nudge when the model stalls after a failure, a step countdown injected near the limit, fuzzy edit matching.
 - **Head and tail:** long tool output keeps its start and its end with a "cut from the middle" marker (context cut, registry cap, and subprocess output, which now reads up to 5 MB keeping 10 KB of each end before stopping the process).
-- **Steps left:** with 2 steps or fewer left, each tool result ends with a countdown; the last says to answer without tools.
+- **Steps left:** with 2 steps or fewer left, each tool result ends with a countdown; the last says to answer without tools. The coder omits the countdown while tests are failed or unchecked (M6.1.5).
 - **After-failure nudge:** a reply with no tool call right after a failed tool gets one note ("try another way, or say why it cannot be done"). Shares the once-per-run budget with the promise nudge; never after a permission refusal (those results start `ERROR: (not allowed)`); never on the last step. `nudge` events carry `kind` (`promise`, `after_failure`).
 - **Indentation drift in `edit_file`:** a last matching level ignores leading whitespace too, only when that matches one place; the new text is re-indented from the model's indent steps to the file's (learned from the matched lines, so spaces become tabs level for level).
 - **Default agent keeps `python_exec`** (tried dropping it, following Hookele's "fewer tools"; live, qwen3:8b then crammed scripts into `python3 -c` one-liners, repeated the same syntax error five times and invented a total). Its prompt now says standard library only, and to report only results a tool gave; the after-failure note says never to state a result no tool gave.
@@ -466,7 +466,7 @@ Sources: CMU, "Better Harnesses, Smaller Models" (arXiv 2607.08938): most gains 
 - **Built (2026-11-14).** Owner decisions: the workspace moves to `~/Documents/kestrel-workspace` (config `workspace`), so a repo in it never sits inside Kestrel's own git repo; `/workspace NAME` narrows the jail to one folder in it; `run_tests` asks first; only Python is found automatically (`test_command` for the rest); git is built in and read-only, not the MCP git server.
   - `/workspace NAME` (`Shell.narrow`): agents use only that folder, paths start there, the status line shows `in NAME`; files must be read again before an edit; running MCP servers restart in the new folder; sessions save the folder and `/resume` returns to it. `/workspace` alone goes back.
   - Tools: `repo_map` (`tools/code.py`), `run_tests` (`tools/checks.py`: `find_test_command`, `shorten`), `git_status` and `git_diff` (`tools/git.py`); table in 8.3. No separate `search_code`: `search_files` already gives `path:line:` and skips noise folders (now also `.pytest_cache`, `.tox`, `dist`, `build`, `target`). File tools refuse writes inside `.git/` in any letter case.
-  - Built-in `coder` agent: repo_map, run_tests, read, edit, run_tests again, answer only from a passing run. No core loop change: a failing `run_tests` is a failed call, so the after-failure nudge and the watchdog already see it.
+  - The built-in coder reads known files directly and uses repo_map for discovery. It checks edits with run_tests. No core loop change: a failing `run_tests` is a failed call, so the after-failure nudge and the watchdog already see it.
   - Fixture: `tests/fixtures/coder/calc` (a `mean` that divides by `len - 1`), copied into the workspace to try it.
   - Live check (2026-11-14, qwen3:8b): fixed the `calc` fixture in 6 steps (repo_map, run_tests, read_file, edit_file, run_tests, answer), every run and edit approved, success claimed only after the passing run. The first try failed: the model copied an example path from the prompt (`src/...`) three times and the watchdog stopped it; the example is gone and a missing-file error now suggests files of the same name.
   - Later: lint (`run_check`), auto-detection for npm, cargo and go (they can download), regex search, outlines for other languages, `/undo`, git write tools, `kestrel run --in NAME`; an "unverified" nudge only if live runs show the model claiming a fix without a passing test run.
@@ -491,22 +491,47 @@ The CLI and Python API share one [run lifecycle](diagrams/agent-loop.md). The st
 
 Record the agent, Kestrel version, base model digest when known, configured ladder, effective permission defaults, sampling settings and budgets in run_start. Each request records its actual provider and model. Compare saved runs offline with `/trace [id] --compare OTHER`. The terminal command also supports `--json` for summaries and comparisons. [Run log walkthrough](diagrams/agent-loop.md#the-run-log).
 
-### M6: Memory + context upgrades
+### M6.0 and M6.1: Local coding comparison
+- `kestrel eval --model qwen3:8b` runs five Python integer-function fixes sequentially.
+- Packaged YAML includes a prompt, starting source, public examples and hidden cases.
+- Each trial uses a fresh temporary workspace. A restricted AST interpreter checks
+  the final file against all examples. Never execute candidate code on the host.
+- Compare one raw full-file answer, a plain tool loop and the Kestrel runtime.
+  Both agents have the same three tools (read_file, edit_file, run_tests) and limits. The smoke prompt already identifies the only file. No escalation, MCP or shell.
+- Save JSON after every trial. A backend failure aborts the comparison.
+
+### M6.1.5: Coding reliability
+- Public smoke checks raise untrusted errors on failure just like the project test tool.
+  Local eval tools do not add MCP instructions.
+- After resolving a unique edit and normalizing line endings and indentation, compare
+  the replacement with the original. Identical output is an unchanged error, with no write.
+- A run with the test tool begins unchecked. A successful test command marks it passed.
+  A reported test failure marks it failed. Clear the status before dispatching potentially
+  mutating tools or starting a test, including on interruption. Preserve earlier results on
+  an unchanged edit or a denied call. Only observed calls determine status, scoped to this turn.
+- Report checks in the CLI summary, Python result, run_end and trace. The evaluator's
+  hidden grade stays independent. Only the coder and its evaluation counterpart omit the
+  prompt countdown during unfinished work. All limits and permissions still apply.
+- For internal comparisons pass variants=("kestrel", "kestrel-countdown") to evaluate.
+  The second variant restores the prior countdown. Both share the same edit guard.
+  Reports include source and suite fingerprints, first prompt hash, settings, timings,
+  model requests, tool calls, unchanged edit counts and reported token totals.
+
+### M6.2 to M6.5: Planned evaluation work
+- M6.2: failure analysis, token costs and richer trace comparisons.
+- M6.3: keep five smoke tasks as default. Cap the total at ten tasks including
+  holdouts. Run sequentially with one model loaded. Repeats are opt-in.
+- M6.4: ablate repairs, prompts and nudges individually.
+- M6.5: optional external benchmark adapters. Keep large downloads out of defaults.
+
+### M7: Memory + context upgrades
 - Summarization of dropped turns.
 - Long-term memory store (SQLite + sqlite-vec or similar, ask before choosing), `remember` / `recall` tools.
 - Tool pruning via embeddings.
 - Folder RAG: `kestrel index <folder>` + `search_notes` tool.
 
-### M7: Eval harness
-- `evals/tasks/*.yaml`: task prompt, workspace fixture, success checker (python function or file assertion).
-- Checks can judge the final answer (exact or criteria), the workspace end state (files left behind), or the sequence of tool calls. Each task starts from a fresh copy of its fixture folder as the workspace.
-- Shell: `/keep [run] "check"` turns a run (usually a failed one) into a task; `/eval` runs the agent's tasks.
-- `kestrel eval --models qwen3:8b,gemma4:4b --suite core` outputs table: success rate, avg steps, repairs per run, tokens, wall time.
-- Results saved as JSON + markdown for README leaderboard.
-- Designed as the foundation for the autotuner: the runner takes a harness config (tool mode, prompt template, tool description style, max tools, temperature, context strategy) as an input, not hardcoded, and is callable as a library, not just a CLI.
-
 ### M7.5: Autotuner (pillar 2)
-- `kestrel tune --model X [--suite core] [--budget 30m]`: search harness configs with the M7 runner, pick the best by success rate (tie-break on steps, tokens, wall time), save as the model profile.
+- `kestrel tune --model X [--suite core] [--budget 30m]`: search harness configs with the M6 runner, pick the best by success rate (tie-break on steps, tokens, wall time), save as the model profile.
 - Search must fit a 16GB laptop time budget (see open decisions).
 
 ### M8: Router + sub-agents
@@ -535,7 +560,7 @@ Record the agent, Kestrel version, base model digest when known, configured ladd
 
 ### Backlog (unscheduled)
 - **SearXNG for research** (owner, 2026-11-14): `[tools.research] searxng_url`; its JSON format must be enabled (403 otherwise). More private and stable than DuckDuckGo.
-- **Tool strategy** (owner, 2026-11-12): a small, sharp built-in core (files, search, shell, Python); breadth through MCP servers (M5), switched on per agent; each agent lists only the tools its job needs. Later (with memory, M6): the model may propose saving a Python snippet that worked as a named tool; the owner reviews and approves it, and it runs under the same jail and confirm rules.
+- **Tool strategy** (owner, 2026-11-12): a small, sharp built-in core (files, search, shell, Python); breadth through MCP servers (M5), switched on per agent; each agent lists only the tools its job needs. Later (with memory, M7): the model may propose saving a Python snippet that worked as a named tool; the owner reviews and approves it, and it runs under the same jail and confirm rules.
 - `/profile fix`: create a copy of the model in Ollama with `num_ctx` set, so the bigger window needs no restart (changes the user's Ollama setup, so it would ask first).
 - **Text tool-call modes** (moved from M4 by owner, 2026-11-12): `json` mode (one JSON object per reply, forced by the backend's JSON schema output where supported) and `react` mode (`Thought` / `Action` / `Action Input` / `Final Answer` text, generation stopped at `Observation:` so the model cannot invent results). For models without native tool calls (gemma3, phi4). History stays in the neutral format; a renderer turns it into each mode's text.
 - Hardware-aware runtime: knows RAM, loaded models, battery, thermals; avoids loading two 8B models on 16GB; laptop mode on battery; warns on fanless throttling.
@@ -658,7 +683,7 @@ Each is resolved at the start of the named milestone's plan, with evidence from 
 
 - Final project name (M3/M4, before going public). `kestrel` and `kestrel-agent` are taken on PyPI (the former by an inference engine); `kestrel-harness` is free (checked 2026-11-11).
 - Web search default when no SearXNG: decided in M4.1 (DuckDuckGo HTML, standard library; SearXNG later).
-- Vector store: sqlite-vec vs LanceDB vs Chroma (M6).
+- Vector store: sqlite-vec vs LanceDB vs Chroma (M7).
 - Tokenizer: keep approximation or use per-model tokenizers (M4).
 - Constrained decoding coverage across backends: which support GBNF, JSON schema, neither (M4).
 - Windows sandboxing story for `run_shell` / `python_exec`: decided for M3 (no OS sandbox on any OS, see M3); a real sandbox is in the backlog.
@@ -681,7 +706,7 @@ Each is resolved at the start of the named milestone's plan, with evidence from 
 12. **Frontend interface (M2).** **Decision:** a `Frontend` protocol in `core/types.py` (`confirm(call) -> bool`, `ask(question) -> str`, `on_event(event)`) defined in M2; the CLI implements it, tests use a fake.
 13. **Recipe-ready events (M2).** **Decision:** events record full tool arguments, full tool results and verbatim model output. Results larger than 64KB are written to a side file next to the run log and the event stores its path.
 14. **Model ladder in agent YAML (M3).** **Decision:** `model` accepts one name or an ordered list (`model: [qwen3:4b, qwen3:8b]`); `fallback_model` is removed (later list entries are fallbacks). Cloud models require `allow_cloud: true`.
-15. **Embeddings (M6).** **Decision:** add `embed(texts, model) -> list[list[float]]` (`POST /v1/embeddings`) to the provider interface in M6, not before.
+15. **Embeddings (M7).** **Decision:** add `embed(texts, model) -> list[list[float]]` (`POST /v1/embeddings`) to the provider interface in M7, not before.
 16. **Cloud before privacy filter (M1 to M9.5).** **Decision:** `doctor` and `ask` label any non-local base URL `REMOTE` (data leaves this machine); README states data is sent as-is until M9.5.
 17. **Name.** See open decisions above.
 

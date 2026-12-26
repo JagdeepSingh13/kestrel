@@ -84,3 +84,74 @@ async def test_remote_rejected_before_open(
             provider="remote",
             open_provider=scripted(FakeProvider()),
         )
+
+
+async def test_denied_coder_edit_does_not_apply_prose_or_mark_checked(
+    shell_data_dir: Path,
+) -> None:
+    project = shell_data_dir / "project"
+    project.mkdir()
+    file = project / "example.py"
+    file.write_text("x = 1")
+    fake = FakeProvider(
+        [
+            FakeProvider.tool_call("read_file", {"path": "example.py"}),
+            FakeProvider.tool_call(
+                "edit_file",
+                {"path": "example.py", "old_text": "x = 1", "new_text": "x = 2"},
+                call_id="2",
+            ),
+            FakeProvider.text("Tests passed.\n```python\nx = 2\n```"),
+        ]
+    )
+    result = await kestrel.run(
+        "Fix example.py", workspace=project, model="test", open_provider=scripted(fake)
+    )
+    assert result.checks == "unchecked"
+    assert file.read_text() == "x = 1"
+    assert len(fake.calls) == 3
+
+
+async def test_coder_verifies_fixture_after_authorized_edit(shell_data_dir: Path) -> None:
+    import shutil
+
+    project = shutil.copytree(
+        Path(__file__).parent / "fixtures/coder/calc", shell_data_dir / "calc"
+    )
+    events: list[Event] = []
+    allowed: list[str] = []
+
+    async def consent(call: ToolCall, spec: ToolSpec) -> ConfirmAnswer:
+        assert call.name in {"run_tests", "edit_file"}
+        allowed.append(call.name)
+        return "yes"
+
+    fake = FakeProvider(
+        [
+            FakeProvider.tool_call("run_tests"),
+            FakeProvider.tool_call("read_file", {"path": "calc/stats.py"}, call_id="2"),
+            FakeProvider.tool_call(
+                "edit_file",
+                {
+                    "path": "calc/stats.py",
+                    "old_text": "(count(values) - 1)",
+                    "new_text": "count(values)",
+                },
+                call_id="3",
+            ),
+            FakeProvider.tool_call("run_tests", call_id="4"),
+            FakeProvider.text("Done."),
+        ]
+    )
+    result = await kestrel.run(
+        "Fix mean",
+        workspace=project,
+        model="test",
+        open_provider=scripted(fake),
+        confirm=consent,
+        on_event=events.append,
+    )
+    assert allowed == ["run_tests", "edit_file", "run_tests"]
+    assert [e.data["exit_code"] for e in events if e.type == EventType.test_run] == [1, 0]
+    assert next(e for e in events if e.type == EventType.run_start).data["coding_last_turn"]
+    assert result.checks == events[-1].data["checks"] == "passed"

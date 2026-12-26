@@ -15,7 +15,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field
 
-from kestrel.tools.registry import FileStamp, ToolContext, ToolError, tool
+from kestrel.tools.registry import FileStamp, ToolContext, ToolError, UnchangedEditError, tool
 
 MAX_READ_BYTES = 1_000_000
 MAX_LIST_ENTRIES = 300
@@ -324,6 +324,11 @@ def edit_file(
     else:
         raise ToolError(
             f"old_text was not found in {path}. read_file it and copy the text exactly."
+        )
+    if new == old:
+        raise UnchangedEditError(
+            "No change made. The replacement matches the current file. "
+            "Use a different replacement or check the current implementation."
         )
     file.write_bytes(new.encode("utf-8"))  # bytes: line endings stay exactly as they were
     _remember(ctx, file)

@@ -398,3 +398,41 @@ def _agent_rungs(
     except ValueError as exc:
         err_console.print(f"[red]Ladder:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from None
+
+
+@app.command("eval")
+def eval_smoke(
+    model: str = typer.Option("qwen3:8b", "--model", "-m"),
+    task: str | None = typer.Option(None, help="Run one smoke task by ID."),
+) -> None:
+    """Compare raw, basic and Kestrel on five local Python tasks."""
+    from kestrel.cli.project import local_models
+    from kestrel.evaluation.runner import BACKEND, VARIANTS, Trial, evaluate
+
+    def progress(row: Trial) -> None:
+        typer.echo(f"{row.task:12} {row.variant:8} {row.verdict:32} {row.seconds:6.1f}s")
+
+    try:
+        with local_models("ollama", BACKEND, model) as names:
+            if model not in names or "cloud" in model.lower():
+                raise RuntimeError("Choose an installed local model from ollama list.")
+            report, path = asyncio.run(evaluate(model, progress, task))
+    except RuntimeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    solved: dict[str, set[str]] = {}
+    for variant in VARIANTS:
+        rows = [r for r in report.trials if r.variant == variant]
+        solved[variant] = {r.task for r in rows if r.verdict == "passed"}
+        seconds = sum(r.seconds for r in rows)
+        calls = sum(r.model_calls for r in rows)
+        tokens = sum(r.tokens for r in rows)
+        typer.echo(
+            f"{variant}: {len(solved[variant])}/{len(rows)} passed in {seconds:.1f}s "
+            f"· {calls} model calls · {tokens:,} tokens"
+        )
+    for other in ("basic", "raw"):
+        gained = solved["kestrel"] - solved[other]
+        lost = solved[other] - solved["kestrel"]
+        typer.echo(f"Kestrel vs {other}: {len(gained)} gained, {len(lost)} lost")
+    typer.echo(f"Report: {path}")

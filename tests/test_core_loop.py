@@ -293,9 +293,10 @@ class SayNo:
         return PermissionDecision(allowed=False, reason="user said no")
 
 
-async def test_refused_call_is_not_run_and_the_model_is_told() -> None:
+@pytest.mark.parametrize("reply", ["ok, I won't", "I'll add those numbers now."])
+async def test_refused_call_is_not_run_and_the_model_is_told(reply: str) -> None:
     rec = Recorded()
-    fake = FakeProvider([call("add", {"a": 1, "b": 2}), text("ok, I won't")])
+    fake = FakeProvider([call("add", {"a": 1, "b": 2}), text(reply)])
     bus = EventBus("test-run")
     bus.subscribe(rec.events.append)
     await run_agent(
@@ -310,6 +311,7 @@ async def test_refused_call_is_not_run_and_the_model_is_told() -> None:
     assert tool_messages(fake.calls[1].messages) == [
         "ERROR: (not allowed) add was not run: user said no"
     ]
+    assert not rec.of(EventType.nudge)
     [permission] = rec.of(EventType.permission)
     assert permission.data["allowed"] is False
 
@@ -418,3 +420,25 @@ async def test_near_the_step_limit_each_result_says_how_many_steps_are_left() ->
         "(Kestrel: 2 steps left. Finish the task or give your final answer soon.)",
         "(Kestrel: this is your last step. Give your final answer now, without tools.)",
     ]
+
+
+async def test_clarification_and_courtesy_end_chat_without_second_request() -> None:
+    reply = (
+        "Are you looking to run mini-SWE-agent on a specific repo, learn how it works, "
+        "or something else related? Let me know what you have in mind, and I'll do my "
+        "best within the tools available here."
+    )
+    fake = FakeProvider([text(reply)])
+    recorded = Recorded()
+    result = await recorded.run(fake)
+    assert result.answer == reply and len(fake.calls) == 1
+    assert not recorded.of(EventType.nudge)
+
+
+async def test_empty_response_gets_one_retry_without_empty_history() -> None:
+    fake = FakeProvider([text(""), text("Done.")])
+    recorded = Recorded()
+    result = await recorded.run(fake)
+    assert result.answer == "Done."
+    assert [e.data["kind"] for e in recorded.of(EventType.nudge)] == ["empty"]
+    assert not any(m.role is Role.assistant for m in fake.calls[1].messages)

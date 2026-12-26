@@ -29,3 +29,33 @@ def test_a_reply_that_only_announces_an_action_is_caught(reply: str) -> None:
 @pytest.mark.parametrize("reply", FINISHED)
 def test_answers_and_questions_pass(reply: str) -> None:
     assert not promises_action(reply)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I\u2019ll do my best within the tools available here.",
+        "I'll check the file if you want.",
+        "Next, I can help with the tests.",
+        "Now I understand the problem.",
+        "I'll read the config. The configuration looks fine.",
+        "Let me explain the architecture.",
+        "Example: I'll run the tests.",
+        "I'll run the tests once you confirm.",
+    ],
+)
+def test_conversation_is_not_an_action(reply: str) -> None:
+    assert not promises_action(reply)
+
+
+@pytest.mark.parametrize(
+    "reply", ["Let me inspect the repo.", "Next, I'll run pytest.", "I\u2019ll check that now."]
+)
+def test_specific_actions(reply: str) -> None:
+    assert promises_action(reply)
+
+
+def test_waiting_for_input_after_failure() -> None:
+    from kestrel.reliability.nudge import nudge_for
+
+    assert nudge_for("Which project? Let me know and I'll check it.", last_call_failed=True) is None

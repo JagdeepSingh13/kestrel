@@ -172,6 +172,61 @@ Kestrel never runs a model itself. A backend (Ollama, LM Studio, llama.cpp, mlx-
 - Secrets never reach the file: values of environment variables named like `*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, and well-known key formats, become `[REDACTED]`.
 - `/trace` starts with a summary (how the run ended and why, the window and how full it got, trims, failed calls, repairs, warnings, nudges), then shows the run step by step; `--full` adds the full text and thinking. A recorded run can be replayed without the model, which is how tests catch regressions.
 
+### How Kestrel tracks test results
+
+In code mode Kestrel can read a known file directly and use the repository map
+when it needs to find code. The turn summary shows what the test command actually reported.
+`tests passed` means the command succeeded for that turn. It cannot establish
+that every requirement was covered. A later edit makes the result stale.
+An edit that would leave the file unchanged returns a diagnostic and preserves
+the existing file and test status.
+
+```mermaid
+flowchart LR
+    U[Unchecked] -->|Tests succeed| P[Passed]
+    U -->|Tests fail| F[Failed]
+    P -->|Edit| U
+    F -->|Edit| U
+    F -->|Retest succeeds| P
+    P -->|Retest fails| F
+```
+
+The coder can use its last turn for an authorized tool call while tests remain
+unchecked or failed. The step limit still applies. If the last call edits a file,
+the summary says `tests unchecked`. You can ask Kestrel to run the tests next.
+
+### Compare a local model on five coding tasks
+
+Run `kestrel eval` for Qwen3 8B or `kestrel eval --model NAME` for another installed
+Ollama model with native tool support. The command runs 15 attempts sequentially.
+It starts Ollama if needed and shuts down only the server it started.
+
+```mermaid
+flowchart LR
+    T[Five small Python bugs] --> R[One full source answer]
+    T --> B[Basic tool loop]
+    T --> K[Kestrel runtime]
+    R --> G[Public and hidden checks]
+    B --> G
+    K --> G
+    G --> P[Paired results]
+```
+
+Every attempt gets a clean temporary folder. The raw model sees the full source.
+Each task names its only file. Both agents get file reading, editing and public checks, with
+10 model turns and a 120-second deadline each. Kestrel adds a guided prompt and
+its normal recovery and context handling. Thinking is off and temperature is zero.
+A restricted interpreter checks integer functions without running arbitrary Python.
+Unsupported syntax fails grading. No shell, cloud fallback or access to your project.
+
+The JSON report under the Kestrel data directory records individual outcomes,
+timings, call counts, reported token usage, trace IDs and source and prompt hashes.
+Use `kestrel eval --task billing` to run just one comparison. Run `kestrel trace ID`
+to inspect an attempt. The public check status and independent grade can differ
+because the grader also checks hidden examples.
+Each task moves the score by 20 percentage points. Use this as a smoke test for
+small fixes. It cannot establish general coding performance or reliable speed ratios.
+
 ## What's next
 
 
@@ -308,7 +363,9 @@ Use the redacted run log for inspection. See the [runtime walkthrough](docs/diag
 | M5.7 | CLI cleanup and run reporting | done |
 | M5.8 | Shared async runner and local Python API | done |
 | M5.9 | Run settings, offline comparison and JSON summaries | done |
-| M6+ | Memory, tests from runs (`/keep`), autotune, recipes | |
+| M6.0–6.1 | Local coding smoke suite and paired baselines | done |
+| M6.1.5 | [Edit reliability, budget handling and test status](docs/CODING-AUDIT.md) | done |
+| M6.2+ | Evaluation diagnostics, memory, tests from runs (`/keep`), autotune, recipes | |
 
 Full design: [docs/SPEC.md](docs/SPEC.md). Words used in this project: [GLOSSARY.md](GLOSSARY.md).
 

@@ -28,6 +28,7 @@ def overview(events: list[Event]) -> JSONObject:
                 "model",
                 "temperature",
                 "think",
+                "coding_last_turn",
                 "window",
                 "max_steps",
                 "max_tokens_total",
@@ -49,6 +50,7 @@ def overview(events: list[Event]) -> JSONObject:
             if e.type == EventType.model_request
         ],
         "stopped_reason": end.get("stopped_reason", "incomplete"),
+        **({"checks": end["checks"]} if "checks" in end else {}),
         "steps": end.get("steps", counts[EventType.model_request]),
         "tool_calls": counts[EventType.tool_call],
         "failed_tools": sum(

@@ -15,6 +15,7 @@ from kestrel.core.context import NOTE_PREFIX, ContextManager, wrap_untrusted
 from kestrel.core.events import EventBus
 from kestrel.core.types import (
     BadBackendResponseError,
+    Checks,
     EventType,
     JSONObject,
     JSONValue,
@@ -106,6 +107,7 @@ class _Totals:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     tool_calls: int = 0
+    checks: Checks | None = None
 
 
 async def run_agent(
@@ -123,6 +125,7 @@ async def run_agent(
     think: bool | None = None,
     ladder: Ladder | None = None,
     labels: JSONObject | None = None,
+    coding_last_turn: bool = False,
 ) -> RunResult:
     """Run one task to the end and return what happened.
 
@@ -141,7 +144,8 @@ async def run_agent(
     budgets = budgets or Budgets()
     specs = toolbox.specs()
     started = clock()
-    totals = _Totals()
+    has_checks = any(t.name == "run_tests" for t in specs)
+    totals = _Totals(checks=Checks.unchecked if has_checks else None)
     answer: str | None = None
     reason = StopReason.max_steps
     repairs_used = 0
@@ -149,6 +153,7 @@ async def run_agent(
     watchdog = Watchdog(budgets.watch)
     nudged = False
     """One nudge per run, for a reply that stops too early (see reliability.nudge)."""
+    last_denied = False
     last_failed = False
     """Whether the latest tool call failed (for the after-failure nudge)."""
 
@@ -189,6 +194,7 @@ async def run_agent(
             "max_wall_seconds": budgets.max_wall_seconds,
             "temperature": temperature,
             "think": think,
+            "coding_last_turn": coding_last_turn,
             "max_tool_result_tokens": context.max_tool_result_tokens,
             "window": context.window,
             **(labels or {}),  # e.g. the shell session this run belongs to (M5)
@@ -255,12 +261,19 @@ async def run_agent(
             repairs_used = 0
 
             nudge = None
-            if not repaired.calls and specs and not nudged and step < budgets.max_steps:
+            if (
+                not repaired.calls
+                and specs
+                and not nudged
+                and not last_denied
+                and step < budgets.max_steps
+            ):
                 nudge = nudge_for(message.content, last_call_failed=last_failed)
             if nudge is not None:
                 nudged = True
                 kind, note = nudge
-                context.add(message.model_copy(update={"reasoning": None}))
+                if kind != "empty":
+                    context.add(message.model_copy(update={"reasoning": None}))
                 context.add(Message(role=Role.user, content=note))
                 said = (message.content or "")[-200:]
                 bus.emit(EventType.nudge, step, {"kind": kind, "said": said})
@@ -285,7 +298,7 @@ async def run_agent(
             call = repaired.calls[0]  # one call per step (repair step 6)
             context.add(_stored(message, call, repaired.content))
             totals.tool_calls += 1
-            result = await _run_tool(toolbox, call, bus, step, clock, gate, specs)
+            result = await _run_tool(toolbox, call, bus, step, clock, gate, specs, totals)
             content = (
                 result.content
                 if result.is_error and not result.outside  # Kestrel's own message
@@ -302,11 +315,14 @@ async def run_agent(
                 )
                 content += f"\n{warning.note}"
             # A "no" from the user is an answer, not a failure to work around.
-            last_failed = result.is_error and not result.content.startswith(DENIED_PREFIX)
+            last_denied = result.is_error and result.content.startswith(DENIED_PREFIX)
+            last_failed = result.is_error and not last_denied
             left = budgets.max_steps - step
-            if 0 < left <= STEPS_LEFT_WARNING:
+            # Preserve the hard cap. Avoid steering an unfinished coding turn into prose.
+            unfinished = coding_last_turn and totals.checks in (Checks.unchecked, Checks.failed)
+            if 0 < left <= STEPS_LEFT_WARNING and not unfinished:
                 # Felt near the end, not read once at the start (Hookele harness).
-                content += f"\n{steps_left_note(left)}"
+                content += "\n" + steps_left_note(left)
             context.add(_tool_message(call, content))
             stuck = next((s for s in signals if s.level == "stuck"), None)
             if stuck is not None:
@@ -332,6 +348,7 @@ async def run_agent(
     return RunResult(
         run_id=bus.run_id,
         stopped_reason=reason,
+        checks=totals.checks,
         answer=answer,
         steps=totals.steps,
         prompt_tokens=totals.prompt_tokens,
@@ -422,6 +439,7 @@ async def _run_tool(
     clock: Callable[[], float],
     gate: PermissionGate | None,
     specs: list[ToolSpec],
+    totals: _Totals,
 ) -> ToolResult:
     """Check permission, then execute one call. A refused or crashing call becomes an
     `ERROR:` result the model can read, never a crashed run."""
@@ -465,6 +483,10 @@ async def _run_tool(
             )
             bus.emit(EventType.tool_result, step, _result_data(call, result, 0))
             return result
+    # Invalidate before dispatch so cancellation cannot leave a stale pass.
+    previous = totals.checks
+    if call.name == "run_tests" or (spec and spec.side_effects and totals.checks is not None):
+        totals.checks = Checks.unchecked
     started = clock()
     try:
         result = await toolbox.execute(call)
@@ -474,6 +496,13 @@ async def _run_tool(
             content=f"ERROR: tool {call.name} crashed: {type(exc).__name__}: {exc}",
             is_error=True,
         )
+    if result.unchanged:
+        totals.checks = previous
+    elif call.name == "run_tests":
+        if not result.is_error:
+            totals.checks = Checks.passed
+        elif result.outside:
+            totals.checks = Checks.failed
     bus.emit(EventType.tool_result, step, _result_data(call, result, clock() - started))
     return result
 
@@ -498,6 +527,7 @@ def _result_data(call: ToolCall, result: ToolResult, seconds: float) -> JSONObje
         "name": call.name,
         "content": result.content,
         "is_error": result.is_error,
+        **({"unchanged": True} if result.unchanged else {}),
         "ms": round(seconds * 1000),
     }
 
@@ -546,6 +576,7 @@ def _end(
         totals.steps,
         {
             "stopped_reason": reason.value,
+            **({"checks": totals.checks.value} if totals.checks else {}),
             "steps": totals.steps,
             "tool_calls": totals.tool_calls,
             "prompt_tokens": totals.prompt_tokens,

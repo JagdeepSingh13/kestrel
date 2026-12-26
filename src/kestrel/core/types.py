@@ -228,9 +228,18 @@ class ToolResult(_Model):
     call_id: str
     content: str
     is_error: bool = False
+    unchanged: bool = False
     outside: bool = False
     """An error whose text came from outside Kestrel (an MCP server): still wrapped as
     untrusted data, unlike Kestrel's own error messages (M5)."""
+
+
+class Checks(StrEnum):
+    """Observed test outcome for this turn, invalidated by subsequent mutations."""
+
+    unchecked = "unchecked"
+    failed = "failed"
+    passed = "passed"
 
 
 class RunResult(_Model):
@@ -238,6 +247,7 @@ class RunResult(_Model):
 
     run_id: str
     stopped_reason: StopReason
+    checks: Checks | None = None
     answer: str | None
     steps: int
     prompt_tokens: int

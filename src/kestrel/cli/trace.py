@@ -62,6 +62,8 @@ def summary(events: list[Event]) -> list[str]:
         f"ended      {reason}{why}",
         f"model      {start.get('model')} on {profile.get('kind', start.get('provider'))}",
     ]
+    if end.get("checks"):
+        lines.append(f"tests      {end['checks']}")
     if "agent" in start:
         lines.append(
             f"agent      {start['agent']} · Kestrel {start.get('kestrel_version', '?')} · "
@@ -211,6 +213,8 @@ def describe(event: Event, *, full: bool = False) -> str:
         case EventType.step_down:
             return f"{d.get('from')} back to {d.get('to')}"
         case EventType.nudge:
+            if d.get("kind") == "empty":
+                return "retried an empty model reply"
             why = (
                 "stopped after a failed tool"
                 if d.get("kind") == "after_failure"
@@ -225,7 +229,7 @@ def describe(event: Event, *, full: bool = False) -> str:
             return (
                 f"{d.get('stopped_reason')}: {d.get('steps')} steps, {d.get('tool_calls')} tool "
                 f"calls, {d.get('prompt_tokens')} in, {d.get('completion_tokens')} out, "
-                f"{d.get('wall_seconds')}s"
+                f"{d.get('wall_seconds')}s" + (f" · tests {d['checks']}" if d.get("checks") else "")
             )
         case _:
             return text(d)

@@ -238,3 +238,35 @@ async def test_a_wrong_folder_gets_a_suggestion(ws: Path) -> None:
     assert result.is_error and "Did you mean src/pkg/deep.py?" in result.content
     result = await result_of(ws, "read_file", {"path": "src/pkg"})
     assert "it is a folder" in result.content
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("a = 1", "a = 1"),
+        ("1| a = 1", "1| a = 1"),
+        ("a = 1\nb = 2", "a = 1\nb = 2"),
+        ("    a = 1", "    a = 1"),
+    ],
+)
+async def test_unchanged_normalized_edit(ws: Path, before: str, after: str) -> None:
+    file = ws / "src/app.py"
+    original = b"a = 1\r\nb = 2\r\n"
+    file.write_bytes(original)
+    os.utime(file, (12345, 12345))
+    ctx = ToolContext(Workspace(ws), {})
+    registry = ToolRegistry([read_file, edit_file], ctx)
+    await registry.execute(ToolCall(id="r", name="read_file", arguments={"path": "src/app.py"}))
+    stamp = ctx.seen.copy()
+    edit = ToolCall(
+        id="e",
+        name="edit_file",
+        arguments={"path": "src/app.py", "old_text": before, "new_text": after},
+    )
+    result = await registry.execute(edit)
+    assert result.is_error and result.unchanged
+    assert file.read_bytes() == original and file.stat().st_mtime == 12345 and ctx.seen == stamp
+    edit.arguments.update(old_text="a = 1", new_text="a = 3")
+    assert registry.precheck(edit) is None
+    assert not (await registry.execute(edit)).is_error
+    assert file.read_bytes() == original.replace(b"1", b"3")

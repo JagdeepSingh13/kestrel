@@ -46,3 +46,11 @@ def test_shell_does_not_print_an_answer_twice_when_a_nudge_gets_it_again(
     out = capsys.readouterr()
     assert out.out.count("I cannot access it.") == 1
     assert "the same answer again" in out.err
+
+
+@pytest.mark.parametrize("checks", ["unchecked", "failed", "passed"])
+def test_run_summary_displays_checks(checks: str, capsys: pytest.CaptureFixture[str]) -> None:
+    CliFrontend().on_event(
+        _event(EventType.run_end, checks=checks, stopped_reason="final", tool_calls=2)
+    )
+    assert f"tests {checks}" in capsys.readouterr().err

@@ -1,0 +1,35 @@
+- id: pagination
+  prompt: Return the number of pages needed for items, including a partial last page. items >= 0 and size > 0.
+  source: |
+    def pages(items, size):
+        return items // size
+  public: [[[11, 5], 3]]
+  hidden: [[[0, 7], 0], [[20, 5], 4], [[1, 9], 1], [[101, 10], 11]]
+- id: overlap
+  prompt: Return the length of the intersection of two half-open intervals [a,b) and [c,d). Disjoint intervals have zero overlap.
+  source: |
+    def overlap(a, b, c, d):
+        return min(b, d) - max(a, c)
+  public: [[[1, 2, 4, 7], 0]]
+  hidden: [[[2, 9, 3, 6], 3], [[4, 7, 1, 2], 0], [[-5, 1, -1, 4], 2], [[1, 2, 2, 3], 0]]
+- id: billing
+  prompt: First 10 units are free, next 20 cost 3 each, remaining units cost 2 each. Return total charge for nonnegative usage.
+  source: |
+    def charge(units):
+        return max(0, units - 10) * 3
+  public: [[[31], 62]]
+  hidden: [[[0], 0], [[10], 0], [[11], 3], [[30], 60], [[50], 100]]
+- id: rounding
+  prompt: Round signed cents to the nearest whole dollar. Exact half dollars round away from zero. Use integer arithmetic only.
+  source: |
+    def dollars(cents):
+        return (cents + 50) // 100
+  public: [[[-150], -2]]
+  hidden: [[[-49], 0], [[-51], -1], [[-149], -1], [[50], 1], [[149], 1], [[-50], -1]]
+- id: clock
+  prompt: Return minutes until the next occurrence of target, strictly in the future. Inputs are minutes since midnight (0 to 1439).
+  source: |
+    def wait(now, target):
+        return target - now
+  public: [[[1430, 5], 15]]
+  hidden: [[[1, 1], 1440], [[0, 1439], 1439], [[1439, 0], 1], [[300, 200], 1340]]

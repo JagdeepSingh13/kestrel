@@ -62,3 +62,13 @@ def test_big_repos_get_plainer_but_stay_within_the_budget(tmp_path: Path) -> Non
     for i in range(400):
         (tmp_path / f"extra_{i}.py").write_text("")
     assert len(outline(tmp_path)) <= BUDGET
+
+
+def test_map_directs_known_files_to_read_file(tmp_path: Path) -> None:
+    import pytest
+
+    from kestrel.tools.registry import ToolError
+
+    (tmp_path / "target.py").write_text("pass")
+    with pytest.raises(ToolError, match="read_file"):
+        outline(tmp_path, "target.py")
