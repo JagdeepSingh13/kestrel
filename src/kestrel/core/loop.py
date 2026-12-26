@@ -185,6 +185,11 @@ async def run_agent(
             "tools": [s.name for s in specs],
             "tool_specs": [s.model_dump(mode="json") for s in specs],
             "max_steps": budgets.max_steps,
+            "max_tokens_total": budgets.max_tokens_total,
+            "max_wall_seconds": budgets.max_wall_seconds,
+            "temperature": temperature,
+            "think": think,
+            "max_tool_result_tokens": context.max_tool_result_tokens,
             "window": context.window,
             **(labels or {}),  # e.g. the shell session this run belongs to (M5)
         },
@@ -363,6 +368,8 @@ async def _ask_model(
         step,
         {
             "model": rung.name,
+            "model_id": rung.model,
+            "provider": rung.provider.name,
             "message_count": len(prompt.messages),
             "est_tokens": prompt.est_tokens,
             # Exactly what the model is shown this step, after trimming (big ones go to a
@@ -400,6 +407,8 @@ async def _ask_model(
             "finish_reason": final.finish_reason,
             "usage": usage,
             "model": rung.name,
+            "model_id": rung.model,
+            "provider": rung.provider.name,
         },
     )
     return final, prompt.over_budget

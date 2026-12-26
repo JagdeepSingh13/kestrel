@@ -52,12 +52,16 @@ def build_case(log: Path, step: int | None, redact: Callable[[JSONValue], JSONVa
     called = {str(c.get("name")) for c in calls}
     specs = [s for s in _list(load_value(log, start.data.get("tool_specs"))) if isinstance(s, dict)]
     involved = [s for s in specs if str(s.get("name")) in called] or specs
+    # Older logs have a display label but no per-step provider. A changed label
+    # cannot safely identify the backend (even local model IDs contain colons).
+    label = reply.data.get("model", start.data.get("model"))
+    original_provider = start.data.get("provider") if label == start.data.get("model") else None
     case: JSONObject = {
         "id": f"{log.stem}-step{chosen}",
         "source": {
-            "model": start.data.get("model"),
-            "provider": start.data.get("provider"),
-            "kestrel_version": __version__,
+            "model": reply.data.get("model_id", label),
+            "provider": reply.data.get("provider", original_provider),
+            "kestrel_version": start.data.get("kestrel_version", __version__),
             "date": reply.ts.date().isoformat(),
             "run_id": log.stem,
             "step": chosen,

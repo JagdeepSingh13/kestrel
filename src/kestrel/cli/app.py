@@ -1,6 +1,7 @@
 """Typer application: the `kestrel` command."""
 
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -17,9 +18,14 @@ from kestrel.__about__ import __app_name__, __version__
 from kestrel.agents.loader import AgentError, load_agent
 from kestrel.cli import agent_run, output
 from kestrel.cli.agent_run import start_run
-from kestrel.cli.ladder import RungSpec, ladder_home, parse_rung
 from kestrel.cli.output import console, describe_usage, err_console, print_reports
-from kestrel.cli.trace import print_run_list, print_trace
+from kestrel.cli.trace import (
+    inspection,
+    print_comparison,
+    print_prompt,
+    print_run_list,
+    print_trace,
+)
 from kestrel.core.config import (
     ConfigError,
     KestrelConfig,
@@ -29,6 +35,7 @@ from kestrel.core.config import (
 )
 from kestrel.core.events import find_run, runs_dir
 from kestrel.core.types import Message, ModelResponse, ProviderError, Role, StopReason
+from kestrel.ladder import RungSpec, ladder_home, parse_rung
 from kestrel.providers.discovery import Status, discover
 from kestrel.safety.paths import PathNotAllowedError, Workspace
 from kestrel.tools.mcp import McpHub
@@ -245,10 +252,19 @@ def run(
 def trace(
     run: Annotated[str, typer.Argument(help="Run id, a unique prefix, or 'last'.")] = "last",
     full: Annotated[bool, typer.Option("--full", help="Show full text, not previews.")] = False,
+    compare: Annotated[
+        str | None, typer.Option("--compare", help="Compare with another run ID.")
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print a JSON summary.")] = False,
+    prompt: Annotated[
+        int | None, typer.Option("--prompt", min=1, help="Show a step's input.")
+    ] = None,
     list_runs: Annotated[bool, typer.Option("--list", help="List recent runs.")] = False,
 ) -> None:
     """Show what happened in a recorded run."""
     directory = runs_dir(os.environ)
+    if sum((list_runs, full, prompt is not None, as_json or compare is not None)) > 1:
+        raise typer.BadParameter("Choose --list, --full, --prompt or --compare/--json.")
     if list_runs:
         print_run_list(directory, console)
         return
@@ -257,7 +273,24 @@ def trace(
         err_console.print(f"[red]No single run matches {escape(run)!r}.[/red]")
         print_run_list(directory, err_console)
         raise typer.Exit(2)
-    print_trace(path, console, full=full)
+    try:
+        if as_json or compare is not None:
+            data = inspection(path, compare)
+            if as_json:
+                typer.echo(json.dumps(data, ensure_ascii=False))
+            else:
+                print_comparison(data, console)
+        elif prompt is not None:
+            if not print_prompt(path, prompt, console):
+                raise LookupError(f"No logged prompt for step {prompt}.")
+        else:
+            print_trace(path, console, full=full)
+    except LookupError as exc:
+        err_console.print(str(exc), markup=False)
+        raise typer.Exit(2) from None
+    except (OSError, ValueError):
+        err_console.print("Could not read the run log. It may be empty or damaged.")
+        raise typer.Exit(2) from None
 
 
 def _start_shell(

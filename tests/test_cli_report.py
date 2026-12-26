@@ -52,3 +52,26 @@ def test_secrets_are_removed_from_the_case(tmp_path: Path) -> None:
     log = write_run(tmp_path, (1, EventType.model_response, reply([call])))
     case = build_case(log, 1, Redactor({"SERVICE_TOKEN": "MY-SECRET-VALUE"}).json)
     assert "MY-SECRET-VALUE" not in json.dumps(case)
+
+
+def test_report_uses_the_model_that_answered_the_selected_step(tmp_path: Path) -> None:
+    escalated = reply()
+    escalated.update(
+        model="openrouter:vendor/large", model_id="vendor/large", provider="openrouter"
+    )
+    legacy = reply()
+    legacy["model"] = "different:8b"
+    log = write_run(
+        tmp_path,
+        (1, EventType.model_response, reply()),
+        (2, EventType.model_response, escalated),
+        (3, EventType.model_response, legacy),
+    )
+    for step, model, provider in [
+        (1, "m", "ollama"),
+        (2, "vendor/large", "openrouter"),
+        (3, "different:8b", None),
+    ]:
+        source = build_case(log, step, Redactor({}).json)["source"]
+        assert isinstance(source, dict)
+        assert (source["model"], source["provider"]) == (model, provider)

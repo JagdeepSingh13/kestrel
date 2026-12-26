@@ -101,6 +101,10 @@ async def test_final_answer_right_away() -> None:
         EventType.run_end,
     ]
     assert EventType.model_delta in rec.types(live=True)  # streamed to the frontend
+    for kind in (EventType.model_request, EventType.model_response):
+        step = rec.of(kind)[0]
+        assert step.data["model_id"] == fake.calls[0].model
+        assert step.data["provider"] == fake.name
     assert fake.calls[0].messages[0].content == DEFAULT_SYSTEM_PROMPT
     assert fake.calls[0].messages[1].content == TASK
     assert [t.name for t in fake.calls[0].tools] == ["add", "echo"]

@@ -6,10 +6,10 @@ from typing import Literal
 
 import pytest
 
-from kestrel.cli.ladder import CloudView, RungSpec, ShellLadder, parse_rung
 from kestrel.core.config import KestrelConfig, ProviderConfig
 from kestrel.core.context import NOTE_PREFIX
 from kestrel.core.types import Message, Provider, Role, Rung, ToolCall
+from kestrel.ladder import CloudView, ModelLadder, RungSpec, parse_rung
 from kestrel.providers.fake import FakeProvider
 from kestrel.providers.profiles import Profile, ProfileCache
 from kestrel.safety.redact import Redactor
@@ -50,7 +50,7 @@ def ladder(
     cloud: bool,
     approve: Answers,
     tmp: str,
-) -> ShellLadder:
+) -> ModelLadder:
     @contextlib.asynccontextmanager
     async def open_provider(name: str, cfg: ProviderConfig) -> AsyncGenerator[Provider]:
         yield FakeProvider()
@@ -64,7 +64,7 @@ def ladder(
 
     from pathlib import Path
 
-    return ShellLadder(
+    return ModelLadder(
         Rung(FakeProvider(), "small", "small", 16384),
         uppers,
         stack=stack,
@@ -179,8 +179,8 @@ def test_without_a_handoff_only_the_latest_message_goes_to_the_cloud() -> None:
 
 
 def test_a_cloud_rate_limit_says_who_limited_it() -> None:
-    from kestrel.cli.ladder import _plain  # pyright: ignore[reportPrivateUsage]
     from kestrel.core.types import BackendHTTPError
+    from kestrel.ladder import _plain  # pyright: ignore[reportPrivateUsage]
 
     raw = "google/gemma is temporarily rate-limited upstream"
     body = '{"error": {"message": "Provider returned error", "metadata": {"raw": "' + raw + '"}}}'
@@ -189,7 +189,7 @@ def test_a_cloud_rate_limit_says_who_limited_it() -> None:
 
 
 def test_a_name_without_prefix_runs_locally_whatever_the_shell_is_on() -> None:
-    from kestrel.cli.ladder import ladder_home, looks_remote
+    from kestrel.ladder import ladder_home, looks_remote
 
     cfg = config()
     assert ladder_home(cfg, None) == "ollama"

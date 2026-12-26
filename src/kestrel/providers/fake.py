@@ -2,7 +2,9 @@
 
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
+from kestrel.core.events import load_value, read_events
 from kestrel.core.types import (
     Event,
     EventType,
@@ -75,6 +77,18 @@ class FakeProvider:
             finish_reason="tool_calls",
             usage=usage,
         )
+
+    @staticmethod
+    def replay_log(path: Path) -> "FakeProvider":
+        """Load saved replies, including large values stored alongside the log."""
+        replies = [
+            event.model_copy(
+                update={"data": {key: load_value(path, value) for key, value in event.data.items()}}
+            )
+            for event in read_events(path)
+            if event.type == EventType.model_response
+        ]
+        return FakeProvider.replay(replies)
 
     @staticmethod
     def replay(events: Sequence[Event]) -> "FakeProvider":

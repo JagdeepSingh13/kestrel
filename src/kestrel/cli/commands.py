@@ -5,31 +5,25 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
-from pydantic import SecretStr
 from rich.markup import escape
 from rich.table import Table
 
 from kestrel.agents.loader import AgentError, list_agents, load_agent
-from kestrel.agents.schema import AgentConfig
-from kestrel.cli import agent_run, credentials
-from kestrel.cli.ladder import ladder_home, looks_remote, parse_rung
-from kestrel.cli.output import console, describe_profile, err_console, print_reports
+from kestrel.cli import model_commands, routing_commands
+from kestrel.cli.output import console, err_console, print_reports
 from kestrel.cli.report import ReportError, build_case, write_case
-from kestrel.cli.shell import RETRY_MARK, Session, Shell
-from kestrel.cli.trace import print_prompt, print_run_list, print_trace
-from kestrel.core.config import ConfigError, ProviderConfig, default_data_dir
+from kestrel.cli.shell import Shell
+from kestrel.cli.trace import (
+    inspection,
+    print_comparison,
+    print_prompt,
+    print_run_list,
+    print_trace,
+)
+from kestrel.core.config import default_data_dir
 from kestrel.core.context import estimate_tokens, estimate_tool_tokens
 from kestrel.core.events import find_run, runs_dir
-from kestrel.core.types import ProviderError
 from kestrel.providers.discovery import discover
-from kestrel.providers.openrouter import (
-    OPENROUTER_URL,
-    RemoteModel,
-    is_openrouter,
-    openrouter_models,
-)
-from kestrel.providers.profiles import THINK_STYLES, ProfileCache, backend_kind, cache_path
 from kestrel.safety.paths import PathNotAllowedError
 from kestrel.safety.redact import Redactor
 from kestrel.tools.builtin import BUILTIN_TOOLS
@@ -244,567 +238,6 @@ def _resume_from(shell: Shell, wanted: str) -> bool:
     return True
 
 
-def _return_local(shell: Shell) -> None:
-    if shell.local_session is None:
-        return
-    shell.session = shell.local_session
-    shell.local_session = None
-    shell.chat_model = None
-    shell.session.cloud = False
-    shell.session.up = 0
-
-
-def _model(shell: Shell, arg: str) -> bool:
-    """Pick a model without changing the conversation or the active mode."""
-    home = shell.local_session or shell.session
-    config = shell.config.provider(home.provider)
-    if config.is_remote:
-        if not arg and is_openrouter(config.base_url):
-            return _openrouter_models(shell, config.base_url)
-        if arg:
-            shell.session.model = arg
-            err_console.print(f"Model: {escape(arg)}")
-            return True
-    catalog: list[RemoteModel] | None = None
-    if not arg or arg.startswith("search "):
-
-        async def local_names() -> list[str]:
-            async with shell.open_provider(home.provider, config) as provider:
-                return await provider.list_models()
-
-        try:
-            names = shell.run_async(local_names())
-        except (ProviderError, httpx.HTTPError, OSError) as exc:
-            err_console.print(f"[yellow]Model list unavailable: {escape(str(exc))}[/yellow]")
-            names = []
-        shell.model_names = list(names)
-        if not shell.box or config.is_remote:
-            for name in names:
-                marker = "*" if name == home.model else " "
-                err_console.print(f" {marker} {escape(name)}")
-            if not names:
-                err_console.print("The backend lists no models.")
-            return True
-
-        query = arg.removeprefix("search ").strip().casefold()
-        saved = credentials.preferred(shell.env)
-        # Public catalogue only. Never open the keyring or send history to list models.
-        try:
-            catalog = shell.run_async(openrouter_models(OPENROUTER_URL))
-        except (httpx.HTTPError, ValueError, OSError):
-            catalog = []
-            err_console.print("OpenRouter list unavailable. Local models are still selectable.")
-        if home.model and home.model not in names:
-            names.insert(0, home.model)
-        names.sort(key=lambda n: n != home.model)
-        catalog.sort(key=lambda m: (m.id != shell.session.model, m.id != saved, not m.free, m.id))
-        shell.model_names = names + ["openrouter:" + m.id for m in catalog]
-        local = [("local:" + n, f"Local · {n}") for n in names if query in n.casefold()]
-        remote = [
-            ("openrouter:" + m.id, f"Cloud · {m.id} · {m.estimate()}")
-            for m in catalog
-            if (
-                m.free
-                if query == "free"
-                else not m.free
-                if query == "paid"
-                else query in m.id.casefold()
-            )
-        ]
-        options = local[:3] + remote[:3] + local[3:] + remote[3:]
-        if shell.local_session and not shell.shared_chat and not query:
-            options.insert(0, ("restore", f"Return to previous chat · {home.model}"))
-        if not options:
-            err_console.print("No matches. Use /model to see all models.")
-            return True
-        active = ("openrouter:" if shell.chat_model else "local:") + (shell.session.model or "")
-        page = 0
-        while True:
-            choices = [
-                (v, ("* " if v == active else "  ") + label)
-                for v, label in options[page : page + 6]
-            ]
-            if page + 6 < len(options):
-                choices.append((">", "Next page"))
-            if page:
-                choices.append(("<", "Previous page"))
-            choices.append(("", "Cancel"))
-            arg = shell.run_async(
-                shell.box.choose("Switch model · same conversation · /model search NAME", choices)
-            )
-            if arg not in ("<", ">"):
-                break
-            page += 6 if arg == ">" else -6
-        if arg == "restore":
-            _return_local(shell)
-            err_console.print("Previous conversation restored.")
-            return True
-        if not arg or arg == active:
-            return True
-
-    if arg == "openrouter:":
-        err_console.print("Choose an OpenRouter model with /model.")
-        return True
-    if arg.startswith("openrouter:"):
-        try:
-            _configure(shell, "switch", arg.removeprefix("openrouter:"), catalog)
-        except (RuntimeError, OSError, httpx.HTTPError, ValueError) as exc:
-            err_console.print(
-                escape(str(exc))
-                if isinstance(exc, RuntimeError)
-                else "Could not switch OpenRouter models.",
-                style="red",
-            )
-        return True
-    name = arg.removeprefix("local:")
-    if not name:
-        err_console.print("Choose a model with /model.")
-        return True
-    if shell.local_session:
-        if not shell.shared_chat:
-            # Continue this separate thread locally without merging into the parked chat.
-            home.conversation = shell.session.conversation
-            home.seen_files = shell.session.seen_files
-            home.session_id = shell.session.session_id
-            if shell.session.agent.name != "cloud-chat":
-                home.agent = shell.session.agent
-        _return_local(shell)
-    home.model = name
-    err_console.print(f"Local · {escape(name)}", style="bold cyan")
-    home.up = 0
-    shell.save_session()
-    if shell.model_names and name not in shell.model_names:
-        err_console.print(f"[yellow]{escape(name)} is not in the list from the backend.[/yellow]")
-    return True
-
-
-def _openrouter_models(shell: Shell, base_url: str) -> bool:
-    """OpenRouter has hundreds of models: show the free ones that take tools."""
-    try:
-        models = shell.run_async(openrouter_models(base_url))
-    except (httpx.HTTPError, ValueError) as exc:
-        err_console.print(f"[red]Error:[/red] could not list OpenRouter models: {escape(str(exc))}")
-        return True
-    shell.model_names = [m.id for m in models]
-    free = [m for m in models if m.free]
-    err_console.print(
-        f"{len(models)} OpenRouter models take tools; the {len(free)} free ones "
-        "(20 requests a minute, 50 a day):"
-    )
-    for m in free:
-        marker = "*" if m.id == shell.session.model else " "
-        window = f"{m.window // 1024}K" if m.window else "?"
-        err_console.print(f" {marker} {escape(m.id):<50} {window}")
-    err_console.print("[dim]Any other id from openrouter.ai/models works too (paid).[/dim]")
-    return True
-
-
-def _ladder(shell: Shell, arg: str) -> bool:
-    session = shell.session
-    if arg == "off":
-        session.ladder = []
-        err_console.print("Ladder off: only the current model.")
-        return True
-    if arg:
-        first, *rest = arg.split()
-        try:
-            home = ladder_home(shell.config, session.agent.provider)
-            for name in [first, *rest]:
-                parse_rung(name, shell.config, home)
-        except (ConfigError, ValueError) as exc:
-            err_console.print(f"[red]{escape(str(exc))}[/red]")
-            return True
-        for name in [first, *rest]:
-            if (meant := looks_remote(name, shell.config)) is not None:
-                err_console.print(
-                    f"[red]{escape(name)} has no provider prefix, so it would run on "
-                    f"{escape(home)}.[/red] For the cloud write {escape(meant)}"
-                )
-                return True
-        session.model = first
-        session.ladder = rest
-    uppers = shell.ladder_names()
-    home = ladder_home(shell.config, session.agent.provider)
-    shown = (
-        [_where(n, shell, home) for n in [session.model or "(no model)", *uppers]]
-        if uppers
-        else [session.model or "(no model)"]
-    )
-    err_console.print(f"Ladder: {escape(' then '.join(shown))}")
-    if not uppers:
-        err_console.print("[dim]Only one rung. Set more with /ladder MODEL MODEL ...[/dim]")
-    else:
-        err_console.print(
-            "[dim]A stuck step goes one rung up, then back down after one good step "
-            "(at most 2 step-ups per run). Cloud rungs need cloud on (/cloud on) and "
-            "your yes for each step.[/dim]"
-        )
-    return True
-
-
-def _where(name: str, shell: Shell, home: str) -> str:
-    """`qwen3:8b (ollama)`: each rung with the backend it runs on."""
-    try:
-        spec = parse_rung(name, shell.config, home)
-    except ValueError:
-        return name
-    return spec.label if spec.remote else f"{spec.model} ({spec.provider})"
-
-
-def _retry(shell: Shell, arg: str) -> bool:
-    """Send your last message again, on the same model or (`up`) the next one up."""
-    up = arg.strip() == "up"
-    if arg.strip() not in ("", "up"):
-        err_console.print("Use /retry (same model) or /retry up (the next model up).")
-        return True
-    if up and not _prepare_up(shell):
-        return True
-    if up and not shell.ladder_names():
-        err_console.print(
-            "No model above the current one. Add one with /cloud setup (OpenRouter) "
-            "or /ladder MODEL MODEL."
-        )
-        return True
-    history = shell.session.conversation.history
-    before, seen_before = list(history), dict(shell.session.seen_files)
-    turn = shell.take_back_last_turn()
-    if turn is None:
-        err_console.print("Nothing to retry yet.")
-        return True
-    task, answer = turn
-    cut = len(history)
-    said = " ".join(answer.split())[:600] or "(no answer)"
-    text = (
-        f"{task}{RETRY_MARK} because the user judged the previous answer wrong or not good "
-        f'enough. That answer was: "{said}". Do not repeat it; check facts with tools.)'
-    )
-    shell.session.up = 1 if up else 0
-    where = shell.ladder_names()[0] if up else (shell.session.model or "the same model")
-    err_console.print(f"[dim]Retrying on {escape(where)}: {escape(task[:80])}[/dim]")
-    shell.send(text)
-    shell.session.up = 0
-    if len(history) <= cut:  # the retry did not run or was not kept: keep the old turn
-        history[:] = before
-        shell.session.seen_files.clear()
-        shell.session.seen_files.update(seen_before)
-        err_console.print("[dim]The retry did not finish; your earlier turn is kept.[/dim]")
-        shell.save_session()
-    return True
-
-
-def _cloud(shell: Shell, arg: str) -> bool:
-    """Manage a saved OpenRouter preference, a ladder or a separate conversation."""
-    word, _, rest = arg.strip().partition(" ")
-    try:
-        if word == "off":
-            shell.session.cloud = False
-            err_console.print("Cloud escalation off.")
-        elif word == "forget":
-            if (
-                shell.box
-                and shell.run_async(
-                    shell.box.choose(
-                        "Remove the saved OpenRouter key and model?",
-                        [("yes", "Remove"), ("", "Cancel")],
-                    )
-                )
-                == "yes"
-            ):
-                credentials.vault("delete")
-                credentials.preference(shell.env).unlink(missing_ok=True)
-                shell.session.cloud = False
-                shell.session.ladder = [
-                    n for n in shell.session.ladder if not n.startswith("openrouter:")
-                ]
-                shell.config.providers["openrouter"] = ProviderConfig(
-                    base_url=OPENROUTER_URL, api_key_env=credentials.KEY_ENV
-                )
-                err_console.print(
-                    "Saved key and model removed. Environment variables are unchanged."
-                )
-        elif word == "key":
-            _credential(shell, replace=True)
-        elif word in ("setup", "on"):
-            if word == "on" and _cloud_rung(shell) and not _cloud_rung_is_router(shell):
-                shell.session.cloud = True
-            else:
-                _configure(shell, word, rest.strip())
-        else:
-            current = _cloud_rung(shell) or credentials.preferred(shell.env) or "none"
-            state = "on" if shell.session.cloud or shell.session.agent.allow_cloud else "off"
-            err_console.print(f"Cloud {state} · {escape(current)}")
-            err_console.print(
-                "/model to switch · /cloud setup · /cloud on|off · /cloud key · /cloud forget"
-            )
-    except (RuntimeError, OSError, httpx.HTTPError, ValueError) as exc:
-        err_console.print(
-            escape(str(exc))
-            if isinstance(exc, RuntimeError)
-            else "OpenRouter setup failed. Check connectivity and config permissions.",
-            style="red",
-        )
-    return True
-
-
-def _cloud_rung(shell: Shell) -> str | None:
-    for name in shell.ladder_names():
-        head = name.partition(":")[0]
-        if head in shell.config.providers and shell.config.providers[head].is_remote:
-            return name
-    return None
-
-
-def _cloud_rung_is_router(shell: Shell) -> bool:
-    return (_cloud_rung(shell) or "").startswith("openrouter:")
-
-
-def _credential(shell: Shell, *, replace: bool = False) -> str:
-    if not replace:
-        current = shell.config.providers.get("openrouter")
-        key = current.api_key(shell.env) if current and current.base_url == OPENROUTER_URL else None
-        key = key or shell.env.get(credentials.KEY_ENV) or credentials.vault("get")
-        if key:
-            return key
-    if shell.box is None:
-        raise RuntimeError("Run /cloud setup in an interactive terminal.")
-    key = shell.run_async(shell.box.secret())
-    if not key:
-        raise RuntimeError("Cancelled. No credential saved.")
-    shell.run_async(credentials.verify(key))
-    credentials.vault("save", key)
-    shell.config.providers["openrouter"] = _router(key)
-    err_console.print("OpenRouter key verified and saved in the OS keyring.")
-    return key
-
-
-def _router(key: str) -> credentials.RouterConfig:
-    return credentials.RouterConfig(base_url=OPENROUTER_URL, credential=SecretStr(key))
-
-
-def _pick_model(shell: Shell, models: list[RemoteModel], query: str) -> RemoteModel | None:
-    matches = sorted(
-        (
-            m
-            for m in models
-            if m.tools
-            and (
-                (query == "paid" and not m.free)
-                or (query == "free" and m.free)
-                or (query not in ("free", "paid") and query.casefold() in m.id.casefold())
-            )
-        ),
-        key=lambda m: (not m.free, -(m.window or 0), m.id),
-    )
-    if not matches:
-        raise RuntimeError("No matching tool-capable models. Try /model.")
-    if not shell.box:
-        return matches[0]
-    page = 0
-    while True:
-        chunk = matches[page : page + 6]
-        options = [(m.id, f"{m.id} · {m.estimate()}") for m in chunk]
-        if page + 6 < len(matches):
-            options.append((">", "Next page"))
-        if page:
-            options.append(("<", "Previous page"))
-        options.append(("", "Cancel"))
-        picked = shell.run_async(
-            shell.box.choose(
-                f"OpenRouter · {len(matches)} matches · /model search NAME to filter", options
-            )
-        )
-        if picked not in (">", "<"):
-            return next((m for m in chunk if m.id == picked), None)
-        page += 6 if picked == ">" else -6
-
-
-def _configure(
-    shell: Shell, mode: str, query: str, catalog: list[RemoteModel] | None = None
-) -> None:
-    saved = credentials.preferred(shell.env)
-    existing = shell.config.providers.get("openrouter")
-    if existing and existing.base_url != OPENROUTER_URL:
-        raise RuntimeError(
-            "The openrouter provider has a custom URL. Use a separate name for that provider."
-        )
-    key = _credential(shell)
-    models = catalog if catalog is not None else shell.run_async(openrouter_models(OPENROUTER_URL))
-    wanted = query or (saved if mode == "on" else "")
-    chosen = next((m for m in models if m.tools and m.id == wanted), None)
-    if not chosen:
-        if wanted:
-            raise RuntimeError("Model unavailable. Choose another with /model.")
-        chosen = _pick_model(shell, models, query)
-    if chosen is None:
-        err_console.print("Cancelled.")
-        return
-    agent = shell.session.agent
-    shared = False
-    if mode == "switch":
-        if not shell.box:
-            raise RuntimeError("Use an interactive terminal to confirm cloud chat.")
-        warning = (
-            f"{chosen.id} · {chosen.estimate()}. Continue sends prior messages and tool "
-            "results to OpenRouter. With tools, agent instructions and new results "
-            "including files may be shared automatically. Local logs are kept."
-        )
-        options = [
-            ("continue", f"Continue here · {agent.name} tools and permissions"),
-            ("continue_plain", "Continue here · no tools"),
-            ("tools", f"Separate chat · {agent.name} tools and permissions"),
-            ("yes", "Separate chat · no tools"),
-            ("", "Cancel"),
-        ]
-        if shell.chat_model:
-            options = [
-                ("continue", "Switch model · keep conversation and current tools"),
-                ("", "Cancel"),
-            ]
-        access = shell.run_async(shell.box.choose(warning, options))
-        if shell.chat_model and access != "continue":
-            return
-        shared = access in ("continue", "continue_plain")
-        if access in ("continue", "tools"):
-            # Preserve the agent's permissions, including its remote MCP policy.
-            # Only routing changes. Never inherit a local provider or model ladder.
-            agent = agent.model_copy(deep=True, update={"provider": None, "model": []})
-        elif access in ("yes", "continue_plain"):
-            agent = AgentConfig(
-                name="cloud-chat",
-                system="You are a helpful chat assistant. You have no file or tool access.",
-            )
-        else:
-            return
-    if mode == "setup" or not saved:
-        credentials.remember(shell.env, chosen.id)
-    shell.config.providers["openrouter"] = _router(key)
-    if mode == "switch" and shell.chat_model:
-        shell.chat_model = chosen
-        shell.session.model = chosen.id
-        err_console.print(f"CLOUD · {escape(chosen.id)} · conversation kept", style="bold magenta")
-        return
-    if mode == "switch":
-        shell.local_session = shell.session
-        shell.chat_model = chosen
-        shell.session = Session(
-            provider="openrouter",
-            model=chosen.id,
-            agent=agent,
-        )
-        if shared:
-            shell.session.conversation = shell.local_session.conversation
-            shell.session.seen_files = shell.local_session.seen_files
-            shell.session.session_id = shell.local_session.session_id
-        scope = "same conversation" if shared else "separate chat"
-        access_label = f"{agent.name} tools" if agent.tools or agent.mcp else "chat only"
-        err_console.print(
-            f"CLOUD · {scope} · {access_label} · /code · /chat · /model",
-            style="bold magenta",
-        )
-    else:
-        shell.session.ladder = [
-            *(n for n in shell.session.ladder if not n.startswith("openrouter:")),
-            f"openrouter:{chosen.id}",
-        ]
-        shell.session.cloud = True
-        err_console.print(
-            f"OpenRouter · {escape(chosen.id)} · {chosen.estimate()} · /up once · /model to switch"
-        )
-
-
-def _prepare_up(shell: Shell) -> bool:
-    """Use the saved model on explicit requests, never on an ordinary local turn."""
-    names = shell.ladder_names()
-    if (
-        (not names or names[0].startswith("openrouter:"))
-        and not shell.session.cloud
-        and credentials.preferred(shell.env)
-    ):
-        _cloud(shell, "on")
-        return shell.session.cloud
-    return True
-
-
-def _up(shell: Shell, arg: str) -> bool:
-    if not _prepare_up(shell):
-        return True
-    if not shell.ladder_names():
-        err_console.print("No rung above the current model. Set one with /ladder.")
-        return True
-    shell.session.up = 1
-    err_console.print("Your next message starts one rung up.")
-    return True
-
-
-def _provider(shell: Shell, arg: str) -> bool:
-    if not arg:
-        for name, config in shell.config.providers.items():
-            marker = "*" if name == shell.session.provider else " "
-            err_console.print(f" {marker} {escape(name):<10} {escape(config.base_url)}")
-        return True
-    try:
-        config = shell.config.provider(arg)
-    except ConfigError as exc:
-        err_console.print(f"[red]{escape(str(exc))}[/red]")
-        return True
-    shell.session.provider = arg
-    shell.model_names = []
-    err_console.print(f"Provider: {escape(arg)} ({escape(config.base_url)})")
-    if config.is_remote:
-        err_console.print("[bold yellow]REMOTE[/bold yellow]: your messages leave this machine.")
-    err_console.print("[dim]Model names differ between backends; /model lists this one's.[/dim]")
-    return True
-
-
-def _think(shell: Shell, arg: str) -> bool:
-    session = shell.session
-    word = arg.lower()
-    if word in ("on", "off"):
-        session.think = word == "on"
-    elif word in ("show", "hide"):
-        session.show_thinking = word == "show"
-    elif word:
-        err_console.print("Usage: /think on|off (let the model think) or /think show|hide.")
-        return True
-    thinking = "on" if session.think else "off (faster)"
-    shown = "shown" if session.show_thinking else "hidden"
-    err_console.print(f"Thinking: {thinking}; display: {shown}")
-    config = shell.config.provider(session.provider)
-    if not session.think and THINK_STYLES[backend_kind(session.provider, config.base_url)] == (
-        "none"
-    ):
-        err_console.print(
-            "[dim]This backend has no known way to switch thinking off; "
-            "the model may still think.[/dim]"
-        )
-    return True
-
-
-def _profile(shell: Shell, arg: str) -> bool:
-    model = shell.session.model
-    if model is None:
-        err_console.print("No model chosen. /model NAME picks one.")
-        return True
-    name = shell.session.provider
-    config = shell.config.provider(name)
-    if config.is_remote:
-        err_console.print(
-            f"{escape(name)} is a remote backend: Kestrel does not ask it about models."
-        )
-        return True
-    cache = ProfileCache(cache_path(shell.env))
-    known = cache.get(config.base_url, model)
-    if arg == "probe" or known is None:
-        known = shell.run_async(agent_run.probe_profile(name, config.base_url, model, known))
-        cache.save(known)
-    elif arg:
-        err_console.print("Usage: /profile, or /profile probe to ask the backend again.")
-        return True
-    for line in describe_profile(known, shell.session.agent.context.window):
-        err_console.print(line, highlight=False)
-    return True
-
-
 def _agents(shell: Shell, arg: str) -> bool:
     for name, where in list_agents(shell.env).items():
         marker = "*" if name == shell.session.agent.name else " "
@@ -976,6 +409,27 @@ def _workspace(shell: Shell, arg: str) -> bool:
 
 def _trace(shell: Shell, arg: str) -> bool:
     words = arg.split()
+    if "--compare" in words:
+        at = words.index("--compare")
+        if (
+            at + 2 != len(words)
+            or at > 1
+            or any(word.startswith("--") for i, word in enumerate(words) if i != at)
+        ):
+            err_console.print("Usage: /trace [id] --compare OTHER")
+            return True
+        wanted = words[0] if at else "last"
+        path = find_run(runs_dir(shell.env), wanted)
+        if path is None:
+            err_console.print(f"No single run matches {escape(wanted)!r}.")
+            return True
+        try:
+            print_comparison(inspection(path, words[-1]), console)
+        except LookupError as exc:
+            err_console.print(str(exc), markup=False)
+        except (OSError, ValueError):
+            err_console.print("Could not read the run log. It may be empty or damaged.")
+        return True
     full = "--full" in words
     words = [w for w in words if w != "--full"]
     prompt_step: int | None = None
@@ -1061,19 +515,33 @@ COMMANDS: dict[str, Command] = {
     "code": Command(_code, "/code [NAME]", "use the coder here or in a subfolder"),
     "context": Command(_context, "/context", "show context usage"),
     "help": Command(_help, "/help [all]", "show commands"),
-    "model": Command(_model, "/model [name]", "switch local or cloud models · /model search NAME"),
-    "provider": Command(_provider, "/provider [name]", "list backends, or switch"),
-    "ladder": Command(_ladder, "/ladder [models|off]", "show or set the models to step up to"),
-    "up": Command(_up, "/up", "start the next message on the next model up"),
-    "retry": Command(_retry, "/retry [up]", "send your last message again (up: on a bigger model)"),
-    "cloud": Command(_cloud, "/cloud", "OpenRouter setup, key, forget or escalation on/off"),
-    "think": Command(_think, "/think [on|off|show|hide]", "let the model think; show it"),
-    "profile": Command(_profile, "/profile [probe]", "what Kestrel knows about this model"),
+    "model": Command(
+        model_commands.model, "/model [name]", "switch local or cloud models · /model search NAME"
+    ),
+    "provider": Command(routing_commands.provider, "/provider [name]", "list backends, or switch"),
+    "ladder": Command(
+        routing_commands.ladder, "/ladder [models|off]", "show or set the models to step up to"
+    ),
+    "up": Command(routing_commands.up, "/up", "start the next message on the next model up"),
+    "retry": Command(
+        routing_commands.retry,
+        "/retry [up]",
+        "send your last message again (up: on a bigger model)",
+    ),
+    "cloud": Command(
+        model_commands.cloud, "/cloud", "OpenRouter setup, key, forget or escalation on/off"
+    ),
+    "think": Command(
+        routing_commands.think, "/think [on|off|show|hide]", "let the model think; show it"
+    ),
+    "profile": Command(
+        routing_commands.profile, "/profile [probe]", "what Kestrel knows about this model"
+    ),
     "agent": Command(_agent, "/agent [name]", "show or switch the agent (keeps the conversation)"),
     "tools": Command(_tools, "/tools", "the agent's tools and their permissions"),
     "workspace": Command(_workspace, "/workspace [NAME]", "choose folder · /workspace / resets"),
     "trace": Command(
-        _trace, "/trace [id] [--full]", "show a run step by step (/trace list, --prompt N)"
+        _trace, "/trace [id] [--full]", "inspect runs (list, --prompt N, --compare ID)"
     ),
     "report-failure": Command(
         _report_failure, "/report-failure [id]", "save a bad step as a test case (--step N)"

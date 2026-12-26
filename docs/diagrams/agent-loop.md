@@ -1,12 +1,20 @@
 # Agent loop, context manager, event log (M2)
 
-The agent loop is the heart of the harness: ask the model, run the tools it asks for, feed the results back, repeat until it answers or a budget runs out. Every step is an event; every event is one line in the run's JSONL log.
+The agent loop is the heart of the harness: ask the model, run the tools it asks for, feed the results back, repeat until it answers or a budget runs out. The JSONL log records each step. Streaming text deltas go only to live subscribers.
 
 ## Structure
 
 ![One agent run: the loop, the window, and the checks before every tool](img/agent-run.svg)
 
 The loop only knows the `Provider`, `Toolbox` and `Frontend` protocols from `core/types.py`. It never imports a concrete provider or tool.
+
+## From a task to a result
+
+1. In Python, `kestrel.run` loads the agent, checks the project path and resolves a local backend. The shell enters through `cli/agent_run.py` with a conversation and terminal callbacks.
+2. Both call `runtime.execute`. It opens the redacted log, builds the tool registry and applies the model's context limit.
+3. `ladder.ModelLadder` supplies the model for each step. The Python entry point pins one model. The CLI may configure more rungs.
+4. `core.loop.run_agent` checks tool permissions and budgets and returns a `RunResult`. For example, one directory listing followed by a final answer takes two steps.
+5. The runtime closes providers and the log. Failed turns roll back conversation history and remembered reads. File changes already made remain on disk.
 
 ## One run
 
@@ -19,6 +27,13 @@ Never dropped: system prompt, the original task, the latest assistant message an
 ## The run log
 
 ![How every step is recorded and used](img/run-log.svg)
+
+### Comparing runs offline
+
+1. `core/inspection.py` summarizes settings and counters from the two redacted logs. Missing settings in old logs stay unknown. A missing end event means the run is incomplete.
+2. The comparison walks the task, tool definitions, model inputs and outputs, tool calls, permission decisions, results, errors and stop reasons in order. It ignores generated call IDs, timing and token usage when finding the first difference. The table shows settings and totals separately.
+3. If the same prompt led to different answers, the first difference might be `Step 1 model_response.content`. Review both traces before attributing the change to a model or setting.
+4. For regression tests, `FakeProvider.replay_log(path)` loads saved model replies including side files. It does not recreate the workspace or model state. Use a fake toolbox or an isolated fixture when feeding replies through the loop. The comparison itself executes no tools.
 
 ## Data, before and after
 

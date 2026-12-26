@@ -1,18 +1,15 @@
 """Terminal output shared by `kestrel ask`, `kestrel doctor` and the interactive shell."""
 
-import os
-from collections.abc import AsyncGenerator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from kestrel.core.config import ProviderConfig
 from kestrel.core.types import BadBackendResponseError, Message, ModelResponse, Provider, Usage
 from kestrel.providers.discovery import BackendReport, Status
-from kestrel.providers.openai_compat import OpenAICompatProvider
-from kestrel.providers.profiles import DEFAULT_MAX_TOKENS, THINK_STYLES, Profile, backend_kind
+from kestrel.providers.factory import open_provider as open_provider
+from kestrel.providers.profiles import Profile
 
 console = Console()
 """Standard output: only the model's answer goes here, so `kestrel ask ... > file` works."""
@@ -20,21 +17,6 @@ err_console = Console(stderr=True)
 """Standard error: thinking, progress, token counts, warnings and errors."""
 
 STATUS_STYLE = {Status.up: "green", Status.down: "dim", Status.error: "red"}
-
-
-@asynccontextmanager
-async def open_provider(name: str, config: ProviderConfig) -> AsyncGenerator[Provider]:
-    """Create the provider for `config` and close it afterwards. Tests replace this."""
-    api_key = config.api_key(os.environ)
-    kind = backend_kind(name, config.base_url)
-    async with OpenAICompatProvider(
-        config.base_url,
-        name=name,
-        api_key=api_key,
-        think_style=THINK_STYLES[kind],
-        default_max_tokens=DEFAULT_MAX_TOKENS.get(kind),
-    ) as provider:
-        yield provider
 
 
 async def stream_answer(

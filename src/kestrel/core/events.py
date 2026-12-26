@@ -7,8 +7,9 @@ one JSON line and flushes at once, so a crash keeps everything up to that moment
 
 import json
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
+from itertools import groupby
 from pathlib import Path
 from typing import TextIO
 
@@ -106,7 +107,9 @@ class JsonlWriter:
 def load_value(log: Path, value: JSONValue) -> JSONValue:
     """A logged value, read back from its side file if it was moved to one."""
     if isinstance(value, dict) and isinstance(value.get("side_file"), str):
-        side = log.parent / str(value["side_file"])
+        side = (log.parent / str(value["side_file"])).resolve()
+        if side.parent != log.parent.resolve() / f"{log.stem}.files":
+            raise ValueError("unexpected side file")
         text = side.read_text(encoding="utf-8")
         return text if side.suffix == ".txt" else json.loads(text)
     return value
@@ -118,12 +121,29 @@ def read_events(path: Path) -> list[Event]:
         return [Event.model_validate_json(line) for line in f if line.strip()]
 
 
+def recent_runs(directory: Path) -> Iterator[Path]:
+    """Newest first. Resolve same-second ties using the first logged timestamp."""
+    logs = sorted(directory.glob("*.jsonl"), reverse=True) if directory.is_dir() else []
+    for _, group in groupby(logs, key=lambda path: path.stem[:15]):
+        tied = list(group)
+        if len(tied) > 1:
+            tied.sort(key=_started, reverse=True)
+        yield from tied
+
+
+def _started(path: Path) -> float:
+    try:
+        with path.open(encoding="utf-8") as f:
+            return Event.model_validate_json(f.readline()).ts.timestamp()
+    except (OSError, ValueError, OverflowError):
+        return 0
+
+
 def find_run(directory: Path, run: str) -> Path | None:
     """Resolve `last`, a full run id, or a unique prefix of one to its log file."""
-    logs = sorted(directory.glob("*.jsonl")) if directory.is_dir() else []
     if run == "last":
-        return logs[-1] if logs else None
-    matches = [p for p in logs if p.stem.startswith(run)]
+        return next(recent_runs(directory), None)
+    matches = [p for p in directory.glob("*.jsonl") if p.stem.startswith(run)]
     return matches[0] if len(matches) == 1 else None
 
 

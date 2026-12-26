@@ -1,6 +1,7 @@
 """`kestrel trace`: show a recorded run as a readable timeline."""
 
 import json
+from itertools import islice
 from pathlib import Path
 
 from rich.console import Console
@@ -10,8 +11,9 @@ from rich.table import Table
 
 from kestrel.cli.frontend import describe_web
 from kestrel.cli.output import window_fix
-from kestrel.core.events import first_task, load_value, read_events
-from kestrel.core.types import Event, EventType, JSONValue
+from kestrel.core.events import find_run, first_task, load_value, read_events, recent_runs
+from kestrel.core.inspection import first_difference, overview
+from kestrel.core.types import Event, EventType, JSONObject, JSONValue
 
 SHORT_CHARS = 160
 
@@ -60,6 +62,11 @@ def summary(events: list[Event]) -> list[str]:
         f"ended      {reason}{why}",
         f"model      {start.get('model')} on {profile.get('kind', start.get('provider'))}",
     ]
+    if "agent" in start:
+        lines.append(
+            f"agent      {start['agent']} · Kestrel {start.get('kestrel_version', '?')} · "
+            f"temperature {start.get('temperature')} · think {start.get('think')}"
+        )
     window = start.get("window")
     wanted = profile.get("wanted_window")
     if isinstance(window, int):
@@ -126,7 +133,7 @@ def print_run_list(
     if only is not None:
         logs = [p for p in (directory / f"{r}.jsonl" for r in reversed(only)) if p.is_file()]
     else:
-        logs = sorted(directory.glob("*.jsonl"), reverse=True)[:limit] if directory.is_dir() else []
+        logs = list(islice(recent_runs(directory), limit))
     if not logs:
         out.print('No runs yet. Start one with `kestrel run "task" --model M`.')
         return
@@ -266,3 +273,59 @@ def _style(event: Event) -> str:
 def _cut(text: str, limit: int | None) -> str:
     text = " ".join(text.split())
     return text if limit is None or len(text) <= limit else text[:limit] + "..."
+
+
+def inspection(path: Path, compare: str | None) -> JSONObject:
+    """Read the selected run and optionally a second run, with no live execution."""
+    events = read_events(path)
+    if not events:
+        raise ValueError("empty log")
+    record = overview(events)
+    if compare is None:
+        return record
+    other = find_run(path.parent, compare)
+    if other is None:
+        raise LookupError(f"No single run matches {compare!r}.")
+    second = read_events(other)
+    if not second:
+        raise ValueError("empty log")
+    return {
+        "left": record,
+        "right": overview(second),
+        "first_difference": first_difference(path, events, other, second),
+    }
+
+
+def print_comparison(data: JSONObject, out: Console) -> None:
+    left, right = data["left"], data["right"]
+    assert isinstance(left, dict) and isinstance(right, dict)
+    table = Table("Run", escape(str(left["run_id"])), escape(str(right["run_id"])))
+
+    def row(label: str, a: JSONValue, b: JSONValue) -> None:
+        table.add_row(
+            label.replace("_", " "),
+            escape(str(a)),
+            escape(str(b)),
+            style="yellow" if a != b else None,
+        )
+
+    a, b = left["settings"], right["settings"]
+    assert isinstance(a, dict) and isinstance(b, dict)
+    for key in sorted(a.keys() | b.keys()):
+        if key in {"agent", "provider", "model"} or a.get(key, "unknown") != b.get(key, "unknown"):
+            row(key, a.get(key, "unknown"), b.get(key, "unknown"))
+    for key in (
+        "stopped_reason",
+        "steps",
+        "tool_calls",
+        "failed_tools",
+        "repairs",
+        "trims",
+        "escalations",
+        "prompt_tokens",
+        "completion_tokens",
+        "wall_seconds",
+    ):
+        row(key, left[key], right[key])
+    out.print(table)
+    out.print("First difference: " + str(data["first_difference"]), markup=False)

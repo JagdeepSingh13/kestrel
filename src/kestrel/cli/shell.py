@@ -20,11 +20,11 @@ from kestrel.__about__ import __version__
 from kestrel.agents.schema import AgentConfig
 from kestrel.cli.agent_run import start_run
 from kestrel.cli.frontend import BottomBox
-from kestrel.cli.ladder import ladder_home, parse_rung
 from kestrel.cli.output import err_console
 from kestrel.core.config import ConfigError, KestrelConfig, ProviderConfig, default_data_dir
 from kestrel.core.context import NOTE_PREFIX, ContextManager
 from kestrel.core.types import Message, Provider, ProviderError, Role, StopReason
+from kestrel.ladder import ladder_home, parse_rung
 from kestrel.memory.sessions import SessionInfo, SessionStore, new_session_id, sessions_db
 from kestrel.providers.openrouter import RemoteModel
 from kestrel.safety.paths import PathNotAllowedError, Workspace

@@ -1,5 +1,6 @@
 """Seam: `kestrel run` and `kestrel trace`, with FakeProvider and a temp data dir."""
 
+import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -96,3 +97,26 @@ def test_loosening_agent_needs_trust(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         cli.app, ["run", "x", "-m", "m", "--agent", str(agent), "--trust-agent"]
     )
     assert trusted.exit_code == 0
+
+
+def test_trace_inspection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = FakeProvider([FakeProvider.text("answer one"), FakeProvider.text("answer two")])
+    runs = setup(monkeypatch, tmp_path, fake)
+    assert runner.invoke(cli.app, ["run", "private question", "-m", "m"]).exit_code == 0
+    [first] = runs.glob("*.jsonl")
+    assert runner.invoke(cli.app, ["run", "private question", "-m", "m"]).exit_code == 0
+    [other] = [p for p in runs.glob("*.jsonl") if p != first]
+    args = ["trace", first.stem, "--compare", other.stem]
+    comparison = runner.invoke(cli.app, [*args, "--json"])
+    assert comparison.exit_code == 0
+    assert "private question" not in comparison.stdout
+    assert "answer one" not in comparison.stdout
+    data = json.loads(comparison.stdout)
+    assert data["first_difference"] == "Step 1 model_response.content"
+    assert data["left"]["settings"]["kestrel_version"]
+    assert data["left"]["settings"]["temperature"] == 0.2
+    assert data["right"]["models"][0]["model"] == "m"
+    assert "First difference" in runner.invoke(cli.app, args).stdout
+    assert "private question" in runner.invoke(cli.app, ["trace", "--prompt", "1"]).stdout
+    assert runner.invoke(cli.app, ["trace", "--compare", "missing"]).exit_code == 2
+    assert len(fake.calls) == 2

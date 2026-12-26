@@ -81,7 +81,7 @@ Every reply goes through repair before anything runs:
 - **Fixed quietly** (and logged): a call written as text instead of in the tool-call field, broken JSON (trailing commas, single quotes, a missing last bracket), a near-miss tool name (`read-file`), a number or true/false sent as text, an argument the tool does not take, line breaks escaped twice in a file's text or code.
 - **One call per step.** If the model asks for several tools at once, only the first runs. It sees the real result before it decides the next call, so it cannot guess.
 - **Never guessed:** anything that would change what a correct call means. A reply cut off mid-text, words inside strings, escapes inside quoted strings, a tool name close to two tools. The model gets a short note with the error and that tool's expected arguments, and tries again (twice; then the run is stuck).
-- Every case repair handles is a test, built from real failures. `/report-failure` turns a bad step from your own runs into a new one.
+- Every case repair handles is a test, built from real failures. `/report-failure` turns a bad step from your own runs into a new one. The case records which model and provider answered that step, even if Kestrel switched models during the run.
 
 ### Control: when to stop
 - Budgets keep a confused model from running forever: a limit on steps (model calls), and optional limits on tokens and time.
@@ -242,6 +242,52 @@ Use `kestrel trace last` for those runs and `/trace` inside the shell for intera
 project runs. `kestrel ask "..."` sends one message without tools. `kestrel doctor`
 checks running backends.
 
+## Compare saved runs
+
+Use `/trace list` to find a run ID, then `/trace --compare ID` to compare the latest
+run with it. Changed settings and totals are highlighted. The first difference
+points to a field such as `Step 2 tool_result.content`. Inspect the next prompt
+with `/trace ID --prompt 3` to see how the result affected the model.
+
+From a terminal, the same logs work offline.
+
+```sh
+kestrel trace --list
+kestrel trace last --json
+kestrel trace last --prompt 1
+kestrel trace RUN_A --compare RUN_B --json
+```
+
+Replace RUN_A and RUN_B with IDs or unique prefixes. JSON summaries omit prompt
+and reply text. Treat full traces and prompts as private. A final answer means
+the agent stopped normally. It doesn't establish that the task was solved.
+
+## Run from Python
+
+With your local backend running and the model installed, run this from a project directory.
+
+```python
+import asyncio
+import kestrel
+
+result = asyncio.run(kestrel.run(
+    task="Find the test for the mean function and explain what it checks.",
+    workspace=".",
+    model="qwen3:8b",
+    agent="coder",
+))
+print(result.answer)
+print(result.run_id, result.stopped_reason, result.steps)
+```
+
+Inside an async function, use `await kestrel.run(...)`. Each call starts a fresh conversation
+with one local model. The backend must already be running. Remote providers and MCP agents
+are available in the CLI only. The Python API declines actions requiring approval, including
+file writes and test execution, unless you pass an async `confirm(call, spec)` callback
+returning `"yes"`, `"no"` or `"always"` (for that tool during this run).
+An optional synchronous `on_event(event)` receives live events **before redaction**.
+Use the redacted run log for inspection. See the [runtime walkthrough](docs/diagrams/agent-loop.md).
+
 ## Roadmap
 | Milestone | Scope | Status |
 |---|---|---|
@@ -259,6 +305,9 @@ checks running backends.
 | M5 | Saved sessions, MCP tools | done |
 | M5.5 | Coder agent: repo map, short test output, read-only git, one repo at a time | done |
 | M5.6 | Project shell, local Ollama startup, per-project history, PDF reading | done |
+| M5.7 | CLI cleanup and run reporting | done |
+| M5.8 | Shared async runner and local Python API | done |
+| M5.9 | Run settings, offline comparison and JSON summaries | done |
 | M6+ | Memory, tests from runs (`/keep`), autotune, recipes | |
 
 Full design: [docs/SPEC.md](docs/SPEC.md). Words used in this project: [GLOSSARY.md](GLOSSARY.md).

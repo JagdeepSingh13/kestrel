@@ -24,7 +24,17 @@ def no_backend_probe(
     if request.node.get_closest_marker("live"):
         return
 
+    # A temporary HOME does not isolate native credentials such as macOS Keychain.
+    monkeypatch.setattr("keyring.get_keyring", lambda: None)
+
     async def fake_probe(name: str, base_url: str, model: str, known: Profile | None) -> Profile:
         return Profile(backend=base_url, model=model, probed_at="test")
 
     monkeypatch.setattr(agent_run, "probe_profile", fake_probe)
+
+
+@pytest.fixture
+def shell_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Run logs and the workspace go to a temp folder, never the real home."""
+    monkeypatch.setenv("KESTREL_DATA_DIR", str(tmp_path))
+    return tmp_path

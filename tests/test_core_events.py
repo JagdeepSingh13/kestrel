@@ -159,3 +159,13 @@ def test_secrets_inside_logged_messages_are_redacted(tmp_path: Path) -> None:
     messages: list[JSONValue] = [{"role": "tool", "content": "token=sk-abcdefghij0123456789"}]
     path = write(tmp_path, (EventType.model_request, {"messages": messages}))
     assert "sk-abc" not in path.read_text(encoding="utf-8")
+
+
+def test_last_uses_time_instead_of_random_suffix(tmp_path: Path) -> None:
+    for suffix, micros in [("ffff", 1), ("aaaa", 2)]:
+        run_id = f"20261111-101502-{suffix}"
+        event = Event(
+            ts=NOW.replace(microsecond=micros), run_id=run_id, step=0, type=EventType.run_start
+        )
+        (tmp_path / f"{run_id}.jsonl").write_text(event.model_dump_json(), encoding="utf-8")
+    assert find_run(tmp_path, "last") == tmp_path / "20261111-101502-aaaa.jsonl"

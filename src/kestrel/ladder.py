@@ -19,9 +19,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import httpx
-from rich.markup import escape
 
-from kestrel.cli.output import err_console
 from kestrel.core.config import ConfigError, KestrelConfig, ProviderConfig
 from kestrel.core.context import NOTE_PREFIX
 from kestrel.core.types import (
@@ -105,7 +103,7 @@ def parse_rung(text: str, config: KestrelConfig, default_provider: str) -> RungS
         raise ValueError(str(exc)) from None
 
 
-class ShellLadder:
+class ModelLadder:
     """A `Ladder` over `RungSpec`s, opening rungs lazily inside one run."""
 
     def __init__(
@@ -121,6 +119,7 @@ class ShellLadder:
         allow_cloud: bool,
         approve: Approve,
         agent_window: int,
+        warn: Callable[[str], None] = lambda _: None,
         start: int = 0,
         emit: Callable[[str, JSONObject], None] | None = None,
     ) -> None:
@@ -136,6 +135,7 @@ class ShellLadder:
         self.env = env
         self.allow_cloud = allow_cloud
         self.approve = approve
+        self.warn = warn
         self.agent_window = agent_window
         self.start = start
         self.at = 0
@@ -154,7 +154,7 @@ class ShellLadder:
         for _ in range(self.start):
             rung = await self.step_up("asked", "/up or /retry up")
             if rung is None:
-                _warn(f"staying on {self.current().name} for this message")
+                self.warn(f"staying on {self.current().name} for this message")
                 break
         self.beginning = False
         self.start = self.at
@@ -235,7 +235,7 @@ class ShellLadder:
                 },
             )
         if answer == "no":
-            _warn("cloud step declined" + ("" if self.beginning else ": the run stops here"))
+            self.warn("cloud step declined" + ("" if self.beginning else ": the run stops here"))
             return False
         self.cloud_always = answer == "always"
         return True
@@ -245,7 +245,7 @@ class ShellLadder:
             return await self._open_cloud(spec)
         profile = await self.load_profile(spec.provider, spec.config, spec.model, self.cache)
         if profile.native_tools is False:
-            _warn(f"{spec.model} cannot use tools; skipped on the ladder")
+            self.warn(f"{spec.model} cannot use tools; skipped on the ladder")
             return None
         provider = await self.stack.enter_async_context(
             self.open_provider(spec.provider, spec.config)
@@ -256,16 +256,16 @@ class ShellLadder:
     async def _open_cloud(self, spec: RungSpec) -> Rung | None:
         """Checks and opens a cloud rung; nothing is sent to the model here."""
         if not self.allow_cloud:
-            _warn(
+            self.warn(
                 f"{spec.label} is a cloud model and cloud is off (/cloud on to allow it); skipped"
             )
             return None
         if spec.config.api_key(self.env) is None:
-            _warn(f"{spec.label}: set {spec.config.api_key_env or 'an API key'} to use it")
+            self.warn(f"{spec.label}: set {spec.config.api_key_env or 'an API key'} to use it")
             return None
         info = await self._remote_info(spec)
         if info is not None and not info.tools:
-            _warn(f"{spec.label} cannot use tools; skipped on the ladder")
+            self.warn(f"{spec.label} cannot use tools; skipped on the ladder")
             return None
         if info is not None:
             self.remote[spec.label] = info
@@ -470,7 +470,3 @@ def _is_task(message: Message) -> bool:
 
 def _as_object(value: object) -> JSONObject:
     return value if isinstance(value, dict) else {}  # type: ignore[return-value]
-
-
-def _warn(text: str) -> None:
-    err_console.print(f"  [yellow]ladder:[/yellow] {escape(text)}", highlight=False)
