@@ -9,7 +9,7 @@ Every picture here is an [Excalidraw](https://excalidraw.com) drawing. New ones 
 
 All diagrams are defined in one file, [build/diagrams.py](build/diagrams.py): boxes, arrows, colors, text.
 
-1. Edit `build/diagrams.py`, then run `python3 docs/diagrams/build/diagrams.py`.
+1. Edit `build/diagrams.py`. The preview server generates the intermediate JSON locally at startup.
 2. Start `python3 docs/diagrams/build/server.py 8766` and open http://localhost:8766/build.html
    (in Claude's desktop app: the "diagrams" preview). The page draws every diagram with
    Excalidraw's own code and saves both files into `img/`.

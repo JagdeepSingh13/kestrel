@@ -37,3 +37,6 @@ htmlcov/
 docs/diagrams/img/*.excalidraw
 
 key.txt
+
+# Regenerated from the diagram definitions when previewing locally
+/docs/diagrams/build/src/

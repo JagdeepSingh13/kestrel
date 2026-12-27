@@ -10,6 +10,8 @@ import pathlib
 import sys
 import urllib.parse
 
+from diagrams import generate
+
 HERE = pathlib.Path(__file__).parent
 IMG = HERE.parent / "img"
 
@@ -29,6 +31,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    generate()
     IMG.mkdir(exist_ok=True)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

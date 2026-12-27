@@ -1350,7 +1350,8 @@ def all_diagrams() -> list[Diagram]:
     ]
 
 
-if __name__ == "__main__":
+def generate() -> None:
+    """Generate the local preview inputs from the diagram definitions."""
     SRC.mkdir(exist_ok=True)
     for old in SRC.glob("*.json"):
         old.unlink()  # drop skeletons of diagrams that no longer exist
@@ -1359,3 +1360,7 @@ if __name__ == "__main__":
         diagram.save()
     (SRC / "index.json").write_text(json.dumps([d.name for d in diagrams]))
     print(f"wrote {len(diagrams)} skeletons to {SRC}")
+
+
+if __name__ == "__main__":
+    generate()

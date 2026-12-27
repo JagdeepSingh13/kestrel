@@ -243,6 +243,22 @@ async def agent(
         row.verdict = "infrastructure error"
 
 
+def baseline_registry(task: Task | Repo, root: Path, variant: Variant) -> ToolRegistry | None:
+    """Build the tools available to one plain-loop baseline."""
+    if variant == "raw":
+        return None
+    if variant in ("bash", "hybrid"):
+        if not isinstance(task, Repo):
+            raise ValueError("Shell comparisons require repository tasks.")
+        specs = [shell_eval.shell_tool(task, root)]
+        if variant == "hybrid":
+            specs.append(BUILTIN_TOOLS["edit_file"])
+    else:
+        names = REPO_TOOLS if isinstance(task, Repo) else TOOLS
+        specs = [*(BUILTIN_TOOLS[name] for name in names), public_tool(task, root)]
+    return ToolRegistry(specs, ToolContext(workspace=Workspace.open(root), env={}))
+
+
 async def trial(
     task: Task | Repo,
     variant: Variant,
@@ -259,7 +275,6 @@ async def trial(
         initial = task.workspace() if isinstance(task, Repo) else {"solution.py": task.source}
         for name, text in initial.items():
             (root / name).write_text(text, encoding="utf8")
-        tools = REPO_TOOLS if isinstance(task, Repo) else TOOLS
         start = time.monotonic()
         try:
             async with asyncio.timeout(limits.max_wall_seconds):
@@ -268,20 +283,7 @@ async def trial(
                 else:
                     async with open_provider("ollama", BACKEND) as provider:
                         row.trace = new_run_id()
-                        registry = None
-                        if variant in ("bash", "hybrid"):
-                            assert isinstance(task, Repo)
-                            specs = [shell_eval.shell_tool(task, root)]
-                            if variant == "hybrid":
-                                specs.append(BUILTIN_TOOLS["edit_file"])
-                            registry = ToolRegistry(
-                                specs, ToolContext(workspace=Workspace.open(root), env={})
-                            )
-                        if variant == "basic":
-                            registry = ToolRegistry(
-                                [*(BUILTIN_TOOLS[t] for t in tools), public_tool(task, root)],
-                                ToolContext(workspace=Workspace.open(root), env={}),
-                            )
+                        registry = baseline_registry(task, root, variant)
                         row.steps, row.stop = await baseline(
                             task,
                             root,
