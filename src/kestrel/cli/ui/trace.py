@@ -9,7 +9,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from kestrel.cli.ui.frontend import describe_web
+from kestrel.cli.ui.frontend import describe_nudge, describe_web
 from kestrel.cli.ui.output import console, err_console, window_fix
 from kestrel.core.events import find_run, first_task, load_value, read_events, recent_runs
 from kestrel.core.inspection import first_difference, overview
@@ -259,11 +259,7 @@ def describe(event: Event, *, full: bool = False) -> str:
         case EventType.nudge:
             if d.get("kind") == "empty":
                 return "retried an empty model reply"
-            why = (
-                "stopped after a failed tool"
-                if d.get("kind") == "after_failure"
-                else "announced an action without a call"
-            )
+            why = describe_nudge(d)
             return f"{why}: {text(d.get('said'))}"
         case EventType.final:
             return text(d.get("answer"))

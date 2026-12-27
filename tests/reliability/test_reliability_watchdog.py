@@ -22,8 +22,8 @@ from tests.tools.demo import DemoToolbox
 
 def step(dog: Watchdog, name: str, result: str, *, error: bool = False, **args: int) -> list[str]:
     call = ToolCall(id="c", name=name, arguments=dict(args))
-    signals = dog.after_tool(call, ToolResult(call_id="c", content=result, is_error=error))
-    return [f"{s.level}:{s.signal}" for s in signals]
+    signal = dog.after_tool(call, ToolResult(call_id="c", content=result, is_error=error))
+    return [f"{signal.level}:{signal.signal}"] if signal else []
 
 
 def test_same_call_warns_once_then_is_stuck() -> None:
@@ -39,11 +39,16 @@ def test_a_new_call_resets_the_repeat_count() -> None:
     assert step(dog, "add", "4", a=1, b=3) == []
 
 
-def test_back_and_forth_warns() -> None:
-    dog = Watchdog(WatchLimits(max_stall_steps=50))
-    calls = [("list_dir", "a"), ("read_file", "b"), ("list_dir", "a"), ("read_file", "b")]
-    seen = [step(dog, name, result) for name, result in calls]
-    assert seen[-1] == ["warn:oscillation"]
+def test_alternating_unchanged_results_stall() -> None:
+    dog = Watchdog()
+    seen = [step(dog, name, name) for name in ["list_dir", "read_file"] * 4]
+    assert seen[:7] == [[], [], [], [], ["warn:stall"], [], ["stuck:stall"]]
+
+
+def test_stop_takes_priority_over_repeat_warning() -> None:
+    dog = Watchdog()
+    seen = [step(dog, "read_file", "missing", error=True) for _ in range(3)]
+    assert seen[-1] == ["stuck:tool_errors"]
 
 
 def test_the_same_call_giving_the_same_result_stalls() -> None:
@@ -72,18 +77,18 @@ def test_a_second_stall_episode_is_warned_again() -> None:
     assert ["warn:stall"] in first and ["warn:stall"] in second
 
 
-def test_oscillation_note_names_the_calls() -> None:
+def test_alternating_calls_with_updated_content_are_progress() -> None:
     dog = Watchdog(WatchLimits(max_stall_steps=50))
     for path in ["a", "b", "a"]:
         dog.after_tool(
             ToolCall(id="c", name="read_file", arguments={"path": path}),
             ToolResult(call_id="c", content=path),
         )
-    [warning] = dog.after_tool(
+    warning = dog.after_tool(
         ToolCall(id="c", name="read_file", arguments={"path": "b"}),
         ToolResult(call_id="c", content="b2"),
     )
-    assert warning.note is not None and '{"path": "a"}' in warning.note
+    assert warning is None
 
 
 def test_errors_in_a_row_are_stuck() -> None:
@@ -214,5 +219,12 @@ def test_changing_shell_output_does_not_trigger_step_up() -> None:
     dog = Watchdog()
     for i in range(8):
         assert step(dog, "run_shell", f"{i} passed") == []
-    dog.reset()
-    assert step(dog, "run_shell", "7 passed") == []
+
+
+def test_handoff_starts_with_fresh_repeat_counts() -> None:
+    same = FakeProvider.tool_call("add", {"a": 1, "b": 2})
+    small = FakeProvider([same, same, same, FakeProvider.text("3")])
+    ladder = TwoRungs(small, FakeProvider([same]))
+    _, reason = asyncio.run(run(small, ladder=ladder))
+    assert reason is StopReason.final
+    assert ladder.reasons == ["repeat"]

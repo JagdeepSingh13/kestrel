@@ -157,9 +157,12 @@ async def test_coder_repairs_and_verifies_fixture(shell_data_dir: Path) -> None:
 async def test_repeated_premature_finish_stops_without_false_final(shell_data_dir: Path) -> None:
     (shell_data_dir / "project").mkdir()
     events: list[Event] = []
-    fake = FakeProvider([FakeProvider.text("Let's make the changes."), FakeProvider.text("Fixed.")])
+    fake = FakeProvider(
+        [FakeProvider.text("Let's make the changes."), FakeProvider.text("Blocked. Which file?")]
+    )
     result = await kestrel.run(
-        "Fix the cache",
+        "Which cache?",
+        require_edit=True,
         workspace=shell_data_dir / "project",
         model="test",
         open_provider=scripted(fake),
@@ -226,7 +229,7 @@ async def test_overwrite_is_skipped_before_consent(shell_data_dir: Path) -> None
     )
     events: list[Event] = []
     await kestrel.run(
-        "Fix routing",
+        "Can you explain routing?",
         workspace=project,
         model="test",
         open_provider=scripted(fake),
@@ -239,11 +242,27 @@ async def test_overwrite_is_skipped_before_consent(shell_data_dir: Path) -> None
     assert "apply_patch" not in str(fake.calls[1].messages)
 
 
-async def test_no_change_retry_drops_empty_assistant_reply(shell_data_dir: Path) -> None:
+async def test_empty_retry_drops_empty_assistant_reply(shell_data_dir: Path) -> None:
     project = shell_data_dir / "project"
     project.mkdir()
     fake = FakeProvider([FakeProvider.text(""), FakeProvider.text("Blocked: need details.")])
     await kestrel.run("Fix routing", workspace=project, model="test", open_provider=scripted(fake))
     assert len(fake.calls) == 2
     assert all(m.content or m.tool_calls for m in fake.calls[1].messages)
-    assert "No workspace edit" in str(fake.calls[1].messages[-1].content)
+    assert "continue the task" in str(fake.calls[1].messages[-1].content)
+
+
+@pytest.mark.parametrize("task", ["Fix routing", "Can you explain routing?"])
+async def test_task_wording_does_not_force_a_write(shell_data_dir: Path, task: str) -> None:
+    project = shell_data_dir / "project"
+    project.mkdir()
+    (project / "teams.py").write_text("teams = {}")
+    fake = FakeProvider(
+        [
+            FakeProvider.tool_call("read_file", {"path": "teams.py"}),
+            FakeProvider.text("Which team should I add?"),
+        ]
+    )
+    result = await kestrel.run(task, workspace=project, model="test", open_provider=scripted(fake))
+    assert result.answer == "Which team should I add?"
+    assert len(fake.calls) == 2

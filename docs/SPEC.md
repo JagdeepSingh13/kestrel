@@ -80,7 +80,7 @@ Pitch: Kestrel runs each step on the smallest model that can do it and steps up 
 
 Supporting pillars:
 
-1. **Reliability:** repair pipeline (JSON repair, fuzzy tool names, schema coercion, corrective re-prompts), loop detection, plus schema-driven constrained decoding (section 5.5). M4.
+1. **Reliability:** repair pipeline (JSON repair, bounded name normalization, schema coercion, corrective re-prompts), loop detection, plus schema-driven constrained decoding (section 5.5). M4.
 2. **Autotuning:** `kestrel tune --model X` runs the eval suite across harness configs (tool mode, prompt template, tool description style, max tools, temperature, context strategy), picks the best, saves it as the model profile. M7.5.
 3. **Recipes (trace-to-recipe compilation):** after a successful run, compile its trace into a recipe. Deterministic steps replay without the model; the model is called only at real decision points. `kestrel recipe save last-run --name weekly-report`. M8.5.
 
@@ -216,14 +216,28 @@ The core differentiator. Small models fail tool calls in predictable ways; handl
 
 Mode selection: agent config `tool_mode: auto|native|json|react`. `auto` uses profile.
 
-### 5.2 Parsing + repair pipeline
-For every model response:
-1. Extract candidate tool calls (native field, JSON block, ReAct block, or fenced ```json).
-2. Repair JSON: strip trailing commas, fix single quotes, close brackets, unwrap double-encoded strings.
-3. Validate tool name exists. Fuzzy-match near misses (`read-file` to `read_file`) only if edit distance is 1 to 2 and unique.
-4. Validate arguments against the tool's JSON schema (pydantic). Coerce simple types (`"5"` to `5`).
-5. On failure: return a short corrective message to the model as a tool/user message ("Invalid call: X. Expected schema: Y. Try again.") and count it against `max_repairs` (default 2 per step).
-6. Emit `repair` events for every fix so evals can measure how often each model needs help.
+### 5.2 Tool-call repair
+
+[repair.py](../src/kestrel/reliability/repair.py) runs between the provider and
+the permission gate. It returns a final answer, one checked call, or a rejected
+call with a retry message. The original model response stays in the trace.
+
+1. Prefer the first native call. Never substitute a later call when the first is
+   broken. Reject native calls from a token-truncated response.
+2. A single JSON block, tagged call or bare JSON object can identify a read-only
+   tool. Tools marked `side_effects` require a native call and valid JSON.
+3. Normalize case, separators and the `functions.` prefix. Only native read-only
+   calls can recover a unique one-character substitution. A misspelled tool
+   with unknown fields is rejected.
+4. Check required fields and basic types. Convert clear scalar values such as
+   `"5"` for an integer. Keep quoted escapes intact when repairing newlines.
+   A closed schema with extra fields on a side-effecting tool requires a retry.
+5. Log repairs. The loop limits consecutive failed attempts. Permission checks
+   and the registry's full validation still run before execution.
+
+See [the offline corpus](../tests/reliability/test_reliability_corpus.py).
+An empty provider reply has no call to repair. See the
+[Ollama investigation](../evals/results/bash-diagnostic.md).
 
 ### 5.3 Loop + stall detection
 - Three consecutive identical calls with the same output and error status trigger a warning.
@@ -383,8 +397,8 @@ Each milestone ends with: passing tests, ruff + pyright clean, README section up
 ### M4: Reliability layer
 - **Plan (2026-11-12, from the kestrel-architect brief; owner decisions below), four pieces:**
   1. **Capture.** Providers never raise on a broken `arguments` string: `ToolCall` gains `arguments_text` (raw) and `arguments_error`. `model_request` events log the exact messages sent after trimming (side file when over 64KB), plus tool spec hash, mode and think setting. Failure corpus in `tests/fixtures/bad_outputs/` (one JSON file per case: source, tools, response, expected result) with one parametrized test. Shell `/trace export [run] [--step N]` (run defaults to `last`; step defaults to the last replied step where something went wrong) writes a redacted case file to `<data dir>/reports/`; `/trace ID --prompt N` shows one step's prompt. A broken call sent back in history is wrapped as `{"invalid_arguments": "<raw text>"}`, because Ollama rejects invalid JSON there (checked live 2026-11-12). Every step logs its whole prompt, so logs grow with the square of the steps (about 1MB for a 15-step run at 16K); revisit with deltas if logs pass about 10MB.
-  2. **Repair** (`reliability/repair.py`, pure function called by the loop between model and tools): find calls (native field, or ```json blocks, `<tool_call>` tags, bare JSON in the text), fix JSON (trailing commas, single quotes, missing brackets, arguments sent as a JSON string), fix tool names (case, `-`/`_`, edit distance 1 to 2 only when unique), check arguments with pydantic, unescape double-escaped text only in arguments a tool marks as text (`ToolSpec.text_args`; only when there is no real new line and 2 or more literal `\n`), one call per step (later calls dropped with a short note). Unusable call: corrective note with that tool's schema; `max_repairs` (default 2) unusable calls in a row, then a `stuck` event and `stopped_reason=loop`. Every fix is a `repair` event. Never repaired (would change a correct call's meaning): a cut-off string or number (`finish_reason=length` gets its own note), JSON words inside strings, escapes inside quoted strings or Windows paths, a fuzzy tool-name guess that leaves arguments unused, a call quoted inside a long answer. Text calls need an exact tool name (up to case and `-`/`_`). Corpus: 48 cases.
-  3. **Watchdog** (`reliability/watchdog.py`): `loop_warning` on 3 identical calls and results in a row or A,B,A,B; `stuck` on 4 identical calls and results, 5 steps in a row where a call repeats an earlier call and gets its earlier result (different calls with equal results are progress), 3 tool errors in a row, repairs exhausted, or a prompt that trimming could not fit with backend prompt tokens at 95% of the window (a final answer always counts). Warnings re-arm when the pattern stops; after a step-up the watchdog resets. M4 policy: warn message once, then stop with `stopped_reason=loop`; since M4.5 the run's ladder may step up instead. Thresholds are constants in code (agent-file settings dropped in the M4 cleanup).
+  2. **Repair**: see the current [tool-call repair policy](#52-tool-call-repair).
+  3. **Watchdog** (`reliability/watchdog.py`): `loop_warning` on 3 identical calls and results in a row or three consecutive previously seen call/result pairs. Changing results count as progress. Only the highest-priority signal is emitted per turn. Kestrel reports `stuck` on 4 identical calls and results, 5 steps in a row where a call repeats an earlier call and gets its earlier result (different calls with equal results are progress), 3 tool errors in a row, repairs exhausted, or a prompt that trimming could not fit with backend prompt tokens at 95% of the window (a final answer always counts). Warnings re-arm when the pattern stops; after a step-up the watchdog resets. M4 policy: warn message once, then stop with `stopped_reason=loop`; since M4.5 the run's ladder may step up instead. Thresholds are constants in code (agent-file settings dropped in the M4 cleanup).
   4. **Profile** (`providers/profiles.py`, section 4.3): capabilities and real window per model; a neutral `think` setting on `Provider.chat/stream`; default `max_tokens` for mlx-lm. Shell `/model info` and `/model info probe`; `/model think on|off` controls whether the model thinks, `/model think show|hide` the display; `kestrel run --think` and `kestrel ask --think`. (`/model info set` dropped: with text modes in the backlog there is nothing to set.)
 - **Decisions (owner, 2026-11-12):** web tools move to M4.1, before M4.5. Thinking is off by default for agent steps. One tool call per step by default. Text tool-call modes (`json`, `react`) for models without native tools are moved to the backlog. Loop stop at 4 repeats (configurable). No GBNF grammars (llama.cpp rejects a grammar sent with tools; JSON schema output covers it). No real tokenizers (would need downloads). No separate Ollama `/api/chat` provider for now.
 - **Done when:** 30+ malformed outputs in the corpus are fixed or correctly rejected; both real qwen3 failures (guessed parallel result, double-escaped `write_file` content) are handled in a live run; qwen3:4b finishes a file task natively; thinking off works live on Ollama.
@@ -406,7 +420,7 @@ Each milestone ends with: passing tests, ruff + pyright clean, README section up
 Found by the owner chatting with qwen3:8b: Ollama ran it with a 4096-token window (its default under 23 GiB of VRAM) while the status line said 16K; the model could not append to a file (no tool for it, `write_file` refused) and twice ended a turn with "Let me do that for you." and no call; tool `ERROR:` results were not flagged as errors.
 - **Window:** the status line shows the window really used ("of 4K (backend loaded it small: /model info)"); the first-message warning (from a fresh probe; a banner warning from the cached profile was dropped after a live test showed it stale once Ollama was restarted), `/model info` and the trace summary give the fix (`OLLAMA_CONTEXT_LENGTH=16384 ollama serve`). Kestrel cannot raise it itself: Ollama's `/v1` never sends `num_ctx`, so a model loaded bigger would be reloaded at the default.
 - **File tools:** `search_files`, `append_file`, `edit_file` (section 8.3); `append_file` and `edit_file` results show the changed lines numbered, `write_file` reports line counts (was, now). Edits keep line endings (CRLF stays CRLF), refuse files that are not UTF-8, and deleting whole lines leaves no gap.
-- **Nudge** (`reliability/nudge.py`) gives one retry if the closing sentence commits to a concrete tool action. Questions, requests for input, conditional offers and polite closings pass through. An empty reply and the after-failure retry share the same one-retry budget. A denied tool call suppresses all three triggers on the next reply.
+- **Nudge** gives one generic retry per run for an empty response or a tool failure. The loop ignores promises, question marks and blocker phrases. Coding reminders use explicit task requirements, observed changes and check results. A denied call suppresses reminders on the next reply.
 - **Trace summary** above the timeline: how the run ended and why, model and backend, window and fullest prompt, trims, failed calls, repairs, warnings, nudges, tokens and time. The `profile` event carries `wanted_window`.
 - **Read before changing** (after the owner's chat, where qwen3 edited `sales.csv` from memory and the owner approved an edit that could not match): `edit_file`, and `write_file` with `overwrite=true`, need the file read in this conversation (any read, even part of it) and unchanged since (modification time and size). A read whose result was later trimmed from the prompt still counts; a wrong `old_text` then fails as before. `Toolbox.precheck(call)` runs before the permission gate, so a call that cannot work is answered with an error and the user is never asked. The memory of read files lives for the shell conversation, is cleared by `/clear`, and rolls back with a dropped turn.
 - **Today's date** is added to the system prompt each turn ("Today is Thursday, 2026-11-12 ..."): the model wrote 2023 for dates given without a year.
@@ -417,7 +431,7 @@ Found by the owner chatting with qwen3:8b: Ollama ran it with a 4096-token windo
 Sources: CMU, "Better Harnesses, Smaller Models" (arXiv 2607.08938): most gains came from added instructions (86% of winning harnesses), new tools (43%) and fewer tools (29%); sub-agents never helped small models; gains were smallest for the weakest (8B) model and for varied tasks. Hookele (a small model on Terminal-Bench 2.0): delete scaffolding before adding, head-and-tail output caps, failures shown verbatim, one nudge when the model stalls after a failure, a step countdown injected near the limit, fuzzy edit matching.
 - **Head and tail:** long tool output keeps its start and its end with a "cut from the middle" marker (context cut, registry cap, and subprocess output, which now reads up to 5 MB keeping 10 KB of each end before stopping the process).
 - **Steps left:** with 2 steps or fewer left, each tool result ends with a countdown; the last says to answer without tools. The countdown was retired for M6.
-- **After-failure nudge:** a reply with no tool call right after a failed tool gets one note ("try another way, or say why it cannot be done"). Shares the once-per-run budget with the promise nudge; never after a permission refusal (those results start `ERROR: (not allowed)`); never on the last step. `nudge` events carry `kind` (`promise`, `after_failure`).
+- **After-failure nudge:** a reply with no tool call right after a failed tool gets one note ("try another way, or say why it cannot be done"). Shares the once-per-run budget with the empty reply retry; never after a permission refusal (those results start `ERROR: (not allowed)`); never on the last step. `nudge` events carry `kind` (`empty`, `after_failure`).
 - **Indentation drift in `edit_file`:** a last matching level ignores leading whitespace too, only when that matches one place; the new text is re-indented from the model's indent steps to the file's (learned from the matched lines, so spaces become tabs level for level).
 - **Default agent keeps `python_exec`** (tried dropping it, following Hookele's "fewer tools"; live, qwen3:8b then crammed scripts into `python3 -c` one-liners, repeated the same syntax error five times and invented a total). Its prompt now says standard library only, and to report only results a tool gave; the after-failure note says never to state a result no tool gave.
 - Live finding, not yet acted on: a shell command that exits non-zero is not a failed call for the watchdog or the after-failure nudge (its output must stay wrapped as untrusted, so it cannot simply be marked as an error).

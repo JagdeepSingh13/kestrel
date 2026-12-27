@@ -71,3 +71,10 @@ def test_compact_shell_trace_keeps_last_diagnostic(capsys: pytest.CaptureFixture
     trace = capsys.readouterr().err
     assert "01  $ pytest -q" in trace
     assert "exit code 1 · 3 lines · 1 failed · 42ms" in trace
+
+
+def test_trace_explains_workspace_evidence() -> None:
+    from kestrel.cli.ui.trace import describe
+
+    event = _event(EventType.nudge, kind="verify", said="Done.")
+    assert describe(event) == "Latest edit needs verification: Done."

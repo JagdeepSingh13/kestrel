@@ -57,20 +57,20 @@ Run `uv run pytest -q tests/reliability/test_progress.py`. Follow the
    A configured shell command must match exactly. Without one, a few
    common commands such as `pytest -q` are recognized. A recognized check
    can still fail because of a setup issue.
-3. **Recover.** Failing checks get an inspection hint. They still count
-   toward repeat detection. Other execution errors count toward the
-   consecutive failure threshold. The stale-edit hint asks the model to
-   use the latest contents. Hints never execute a command.
-4. **Finish.** On an edit task, a final reply with no observed change, a
-   failed check or an outstanding required check gets one reminder per
-   revision and reason, up to three per model. Repeating the same gap
-   requests a step-up or ends the loop. Questions, explicit blockers and
-   denials can return control to the user. Step and token limits still apply.
+3. **Recover.** The loop gives one generic retry for an empty response or
+   a response immediately after a failed tool. Permission denials suppress
+   retries. File tools report edit errors directly.
+4. **Finish.** The interactive coder allows read-only answers. After a change,
+   a failed check or missing configured check triggers a reminder. Each gap
+   gets one retry per revision, up to three per model. A repeated gap requests
+   a handoff or stops the run. Reply wording cannot clear a gap.
 
-The eval harness explicitly marks repository tasks as edits. The interactive
-coder infers edit intent from the request, so unusual phrasing can escape
-the policy. Without a configured check the coder does not insist on
-one after every edit. The metadata scan skips common caches and gives up
+For a task that must change files, pass `require_edit=True` to `kestrel.run`.
+Repository benchmarks also require an edit and verification. Without this
+explicit requirement, a text-only claim of success can end the run with no
+observed edit. A final reply alone does not establish verification.
+
+The metadata scan skips common caches and gives up
 above 5,000 entries or on a filesystem error. Unknown state cannot establish
 verification. Generated files or concurrent writes can look like changes.
 A revision is evidence of activity, never a correctness guarantee.

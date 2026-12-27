@@ -116,7 +116,7 @@ def test_in_a_conversation_old_questions_go_but_the_newest_stays() -> None:
 
 
 def test_a_kestrel_note_never_unpins_the_users_message() -> None:
-    from kestrel.reliability.nudge import NOTE
+    from kestrel.core.context import NOTE_PREFIX
 
     ctx = ContextManager(None, window=60, response_reserve=0)
     for i in range(3):
@@ -124,7 +124,7 @@ def test_a_kestrel_note_never_unpins_the_users_message() -> None:
         ctx.add(assistant(f"answer {i}"))
     ctx.add(user("append the row " + "r" * 60))
     ctx.add(assistant("Let me do that."))
-    ctx.add(user(NOTE))
+    ctx.add(user(f"{NOTE_PREFIX} continue the task.)"))
     texts = " ".join(t or "" for t in contents(ctx.build().messages))
     assert "append the row" in texts and "old 0" not in texts
 

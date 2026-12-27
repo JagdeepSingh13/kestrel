@@ -60,3 +60,63 @@ def test_case(path: Path) -> None:
             assert str(expect["error_contains"]) in result.problem
         case other:
             pytest.fail(f"unknown expect kind {other!r}")
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        ("run_shelx", '{"command":"pwd"}'),
+        ("run_shell", '{"command":"pwd","dry_run":true}'),
+        ("run_shell", '{"command":"echo one\necho two"}'),
+        ("run_shell", '{"command":"pwd"'),
+        ("write_file", '{"path":"a.txt","content":"hello",}'),
+        ("edit_file", '{"path":"a","old_text":"x","new_text":"y","preview":true}'),
+    ],
+)
+def test_ambiguous_mutation_requires_retry(name: str, raw: str) -> None:
+    from kestrel.tools.builtin import BUILTIN_TOOLS
+
+    specs = [BUILTIN_TOOLS[n].spec for n in ("run_shell", "write_file", "edit_file")]
+    call = tool_call_from_text("c1", name, raw)
+    result = repair(Message(role=Role.assistant, tool_calls=[call]), specs)
+    assert result.problem and result.broken == call
+    assert not result.calls
+
+
+def test_example_in_prose_cannot_become_a_shell_command() -> None:
+    from kestrel.tools.process import run_shell
+
+    text = 'For example: <tool_call>{"name":"run_shell","arguments":{"command":"pwd"}}</tool_call>'
+    result = repair(Message(role=Role.assistant, content=text), [run_shell.spec])
+    assert not result.calls and not result.fixes
+
+
+def test_truncated_reply_never_executes_even_if_first_call_parses() -> None:
+    from kestrel.tools.process import run_shell
+
+    call = tool_call_from_text("c1", "run_shell", '{"command":"pwd"}')
+    result = repair(
+        Message(role=Role.assistant, tool_calls=[call]), [run_shell.spec], truncated=True
+    )
+    assert result.problem and "cut off" in result.problem
+    assert not result.calls
+
+
+def test_unescape_preserves_quoted_code_and_original_message() -> None:
+    from kestrel.tools.files import write_file
+
+    content = r'first\nprint("a\nb")\nlast'
+    call = tool_call_from_text("c1", "write_file", json.dumps({"path": "a.py", "content": content}))
+    result = repair(Message(role=Role.assistant, tool_calls=[call]), [write_file.spec])
+    assert result.calls[0].arguments["content"] == 'first\nprint("a\\nb")\nlast'
+    assert call.arguments["content"] == content
+
+
+def test_schema_can_declare_a_real_arguments_field() -> None:
+    spec = ToolSpec(
+        name="example", description="", parameters={"properties": {"arguments": {"type": "object"}}}
+    )
+    call = tool_call_from_text("c1", "example", '{"arguments":{"mode":"fast"}}')
+    result = repair(Message(role=Role.assistant, tool_calls=[call]), [spec])
+    assert result.calls[0].arguments == call.arguments
+    assert not result.fixes

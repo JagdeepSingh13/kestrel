@@ -59,12 +59,13 @@ async def run(
     workspace: str | Path,
     model: str,
     agent: str = "coder",
+    require_edit: bool = False,
     provider: str | None = None,
     confirm: Confirm | None = None,
     on_event: Callable[[Event], None] | None = None,
     open_provider: OpenProvider = default_provider,
 ) -> RunResult:
-    """Run one local model with no terminal prompts. Injected providers skip discovery."""
+    """Run locally without prompts. Set require_edit for tasks that must change files."""
     if not task.strip() or not model.strip():
         raise ValueError("A task and model are required")
     env = dict(os.environ)
@@ -97,6 +98,7 @@ async def run(
     result = await execute(
         task,
         agent=chosen,
+        progress=Progress(True, chosen.test_command) if require_edit else None,
         workspace=folder,
         provider_name=name,
         provider_config=backend,
@@ -244,13 +246,12 @@ async def execute(
                     emit=emit,
                 )
                 await ladder.begin()
+                if progress is None and agent.name == "coder":
+                    progress = Progress(check_command=agent.test_command)
                 result = await run_agent(
                     task,
                     ladder=ladder,
-                    progress=progress
-                    or (
-                        Progress.coder(task, agent.test_command) if agent.name == "coder" else None
-                    ),
+                    progress=progress,
                     snapshot=lambda: snapshot(workspace.root),
                     evidence=FileEvidence(workspace.root, shell_root),
                     labels={

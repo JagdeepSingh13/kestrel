@@ -157,6 +157,11 @@ async def test_a_number_sent_as_text_is_coerced_before_the_tool_runs() -> None:
     assert tool_messages(fake.calls[1].messages) == ["42"]
     [fix] = rec.of(EventType.repair)
     assert fix.data["kind"] == "coerce"
+    raw = rec.of(EventType.model_response)[0].data["tool_calls"]
+    assert isinstance(raw, list) and isinstance(raw[0], dict)
+    assert raw[0]["arguments"] == {"a": "17", "b": 25}
+    [executed] = rec.of(EventType.tool_call)
+    assert executed.data["arguments"] == {"a": 17, "b": 25}
 
 
 async def test_an_unusable_call_gets_a_note_and_a_retry() -> None:
@@ -357,19 +362,15 @@ def test_each_request_logs_the_exact_messages_and_the_run_logs_tool_specs() -> N
     }
 
 
-async def test_a_reply_that_only_announces_an_action_gets_one_nudge() -> None:
+@pytest.mark.parametrize(
+    "reply", ["Let me add those numbers.", "I'll check.", "Done.", "Which file?"]
+)
+async def test_reply_wording_alone_never_requests_execution(reply: str) -> None:
     recorded = Recorded()
-    fake = FakeProvider(
-        [
-            text("Let me add those numbers for you."),
-            call("add", {"a": 17, "b": 25}),
-            text("I'll echo it now."),  # second promise: no more nudges, it is the answer
-        ]
-    )
-    result = await recorded.run(fake)
-    assert result.stopped_reason is StopReason.final and result.steps == 3
-    assert len(recorded.of(EventType.nudge)) == 1
-    assert len(recorded.of(EventType.tool_result)) == 1
+    result = await recorded.run(FakeProvider([text(reply)]))
+    assert result.answer == reply and result.steps == 1
+    assert not recorded.of(EventType.nudge)
+    assert not recorded.of(EventType.tool_call)
 
 
 class NeedsReadToolbox(DemoToolbox):

@@ -12,98 +12,70 @@ CONTEXT_STUCK_SHARE = 0.95
 
 @dataclass(frozen=True)
 class WatchLimits:
-    """Thresholds; the agent file sets them under `limits`."""
-
     max_repeats: int = 4
-    """Identical calls in a row: a warning one before this, stuck at this."""
     max_stall_steps: int = 5
-    """Steps in a row that repeat an earlier call and get its earlier result: a warning
-    two before this, stuck at this."""
     max_tool_errors: int = 3
-    """Failed tool calls in a row: stuck."""
 
 
 @dataclass(frozen=True)
 class Signal:
-    """Something the loop should act on."""
-
     level: Literal["warn", "stuck"]
     signal: str
-    """repeat, oscillation, stall, tool_errors, context_overflow, repairs_exhausted."""
     detail: str
     note: str | None = None
-    """For warnings: the text added after the tool result, for the model."""
 
 
 @dataclass
 class Watchdog:
-    """Per-run state. Not thread-safe; one per run."""
-
     limits: WatchLimits = field(default_factory=WatchLimits)
-    _keys: list[str] = field(default_factory=list[str])
-    _seen: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
-    _last: tuple[str, str] | None = None
+    _seen: set[bytes] = field(default_factory=set[bytes])
+    _last: bytes | None = None
     _repeats: int = 0
     _stall: int = 0
     _errors: int = 0
-    _warned: set[str] = field(default_factory=set[str])
 
     def after_tool(
         self, call: ToolCall, result: ToolResult, *, check: bool = False
-    ) -> list[Signal]:
-        """Record one call and its result; return what it means, worst first."""
-        key = f"{call.name} {json.dumps(call.arguments, sort_keys=True)}"
-        self._keys.append(key)
-        digest = hashlib.sha256(result.content.encode("utf-8")).hexdigest()
-        observation = (key, f"{result.is_error}:{digest}")
+    ) -> Signal | None:
+        """Return one decision. A stop takes priority over a warning."""
+        key = json.dumps([call.name, call.arguments, result.is_error], sort_keys=True)
+        digest = hashlib.sha256(key.encode())
+        digest.update(result.content.encode())
+        observation = digest.digest()
         self._repeats = self._repeats + 1 if observation == self._last else 1
-        self._last = observation
-        # A repeat requires both the same call and the same result.
         self._stall = self._stall + 1 if observation in self._seen else 0
-        self._seen.add(observation)
         self._errors = self._errors + 1 if result.is_error and not check else 0
+        self._last = observation
+        self._seen.add(observation)
 
-        signals: list[Signal] = []
-        repeats = self._repeats
         limits = self.limits
-        if repeats >= limits.max_repeats:
-            signals.append(Signal("stuck", "repeat", f"{call.name} called {repeats} times"))
-        elif repeats >= max(2, limits.max_repeats - 1):
-            signals += self._warn(
+        repeat = f"{call.name} called {self._repeats} times"
+        stall = f"{self._stall} steps without a new result"
+        if self._repeats >= limits.max_repeats:
+            return Signal("stuck", "repeat", repeat)
+        if self._errors >= limits.max_tool_errors:
+            return Signal("stuck", "tool_errors", f"{self._errors} failed tool calls in a row")
+        if self._stall >= limits.max_stall_steps:
+            return Signal("stuck", "stall", stall)
+
+        if self._repeats == max(2, limits.max_repeats - 1):
+            return Signal(
+                "warn",
                 "repeat",
-                f"{call.name} called {repeats} times",
-                f"(Kestrel: you called {call.name} with the same arguments {repeats} times "
+                repeat,
+                f"(Kestrel: you called {call.name} with the same arguments {self._repeats} times "
                 "in a row. The result has not changed. Try a different approach or give "
                 "your final answer.)",
             )
-        else:
-            self._warned.discard("repeat")
-        if self._errors >= limits.max_tool_errors:
-            signals.append(
-                Signal("stuck", "tool_errors", f"{self._errors} failed tool calls in a row")
-            )
-        if self._stall >= limits.max_stall_steps:
-            signals.append(Signal("stuck", "stall", f"{self._stall} steps without a new result"))
-        elif self._stall >= max(2, limits.max_stall_steps - 2):
-            signals += self._warn(
+        if self._stall == max(2, limits.max_stall_steps - 2):
+            return Signal(
+                "warn",
                 "stall",
-                f"{self._stall} steps without a new result",
+                stall,
                 f"(Kestrel: the last {self._stall} steps produced nothing new. Try something "
                 "different or give your final answer.)",
             )
-        else:
-            self._warned.discard("stall")
-        if pair := self._oscillation():
-            first, second = pair
-            signals += self._warn(
-                "oscillation",
-                f"alternating {first} and {second}",
-                f"(Kestrel: you are going back and forth between {first} and {second}. "
-                "Step back, try a different approach or give your final answer.)",
-            )
-        else:
-            self._warned.discard("oscillation")
-        return sorted(signals, key=lambda s: s.level != "stuck")
+        return None
 
     def after_prompt(
         self, *, over_budget: bool, prompt_tokens: int | None, window: int
@@ -116,32 +88,3 @@ class Watchdog:
             return None
         used = "unknown" if prompt_tokens is None else str(prompt_tokens)
         return Signal("stuck", "context_overflow", f"prompt used {used} of {window} tokens")
-
-    def reset(self) -> None:
-        """Forget the history (after a stuck signal was handled, e.g. a step up)."""
-        self._last = None
-        self._repeats = 0
-        self._keys.clear()
-        self._seen.clear()
-        self._stall = 0
-        self._errors = 0
-        self._warned.clear()
-
-    def _oscillation(self) -> tuple[str, str] | None:
-        if len(self._keys) < 4:
-            return None
-        a, b, c, d = self._keys[-4:]
-        if a == c and b == d and a != b:
-            return _short(a), _short(b)
-        return None
-
-    def _warn(self, signal: str, detail: str, note: str) -> list[Signal]:
-        if signal in self._warned:
-            return []
-        self._warned.add(signal)
-        return [Signal("warn", signal, detail, note)]
-
-
-def _short(key: str, limit: int = 60) -> str:
-    """`read_file {"path": "a.txt"}`, cut to fit a note."""
-    return key if len(key) <= limit else key[: limit - 3] + "..."

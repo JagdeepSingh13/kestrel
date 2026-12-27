@@ -1,22 +1,24 @@
-"""Per-turn coding evidence. The model cannot declare a revision verified."""
+"""Check coding evidence and recognize unfinished replies."""
 
 import os
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from kestrel.core.types import ToolCall, ToolResult
 
+_CHECKS = {
+    "pytest",
+    "pytest -q",
+    "python -m pytest",
+    "python -m pytest -q",
+    "python -m unittest",
+    "npm test",
+    "cargo test",
+    "go test ./...",
+}
+
 type Snapshot = dict[str, tuple[int, int, int]]
 _SKIP = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"}
-_CHANGE = re.compile(
-    r"^(?:please\s+)?(?:fix|implement|add|update|change|refactor|edit|create|remove)\b", re.I
-)
-_BLOCKED = re.compile(
-    r"\b(?:blocked|cannot|can't|unable to|no changes (?:needed|required)|"
-    r"already (?:fixed|implemented))\b",
-    re.I,
-)
 
 
 def snapshot(root: Path) -> Snapshot | None:
@@ -44,7 +46,7 @@ def snapshot(root: Path) -> Snapshot | None:
 
 @dataclass
 class Progress:
-    requires_edit: bool
+    requires_edit: bool = False
     check_command: str | None = None
     require_check: bool = False
     revision: int = 0
@@ -52,15 +54,6 @@ class Progress:
     failed: int | None = None
     known: bool = True
     reminders: set[tuple[int, str]] = field(default_factory=set[tuple[int, str]])
-
-    @classmethod
-    def coder(cls, task: str, command: str | None) -> "Progress":
-        return cls(
-            bool(_CHANGE.match(task.strip()))
-            and "?" not in task
-            and not re.search(r"\b(?:do not|don't|without|read.only|explain only)\b", task, re.I),
-            command,
-        )
 
     def needs_reminder(self, kind: str) -> bool:
         """One retry per gap per revision, at most three per model."""
@@ -71,27 +64,14 @@ class Progress:
         return True
 
     def is_check(self, call: ToolCall) -> bool:
-        return call.name == "run_tests" or (
-            call.name == "run_shell"
-            and isinstance(command := call.arguments.get("command"), str)
-            and (
-                command == self.check_command
-                or (
-                    not self.check_command
-                    and command.strip()
-                    in {
-                        "pytest",
-                        "pytest -q",
-                        "python -m pytest",
-                        "python -m pytest -q",
-                        "python -m unittest",
-                        "npm test",
-                        "cargo test",
-                        "go test ./...",
-                    }
-                )
-            )
-        )
+        if call.name != "run_shell":
+            return call.name == "run_tests"
+        command = call.arguments.get("command")
+        if not isinstance(command, str):
+            return False
+        if self.check_command:
+            return command == self.check_command
+        return command.strip() in _CHECKS
 
     def observe(self, call: ToolCall, result: ToolResult, changed: bool | None) -> str:
         """Return a trusted recovery hint, separate from untrusted command output."""
@@ -110,26 +90,18 @@ class Progress:
             repeated = self.failed == self.revision
             self.failed = self.revision
             self.verified = None
-            if not self.requires_edit:
+            if not self.requires_edit and not self.revision:
                 return ""
             if repeated:
                 return "The same revision still fails. Fix the cause before retesting."
             return (
                 "Check failed. Inspect the source behind the failure and fix it before retesting."
             )
-        if (
-            call.name == "edit_file"
-            and result.is_error
-            and "old_text was not found" in result.content
-        ):
-            return (
-                "The edit targets stale text. Use the current file. "
-                "Correct the remaining error with a different replacement."
-            )
         return ""
 
-    def completion(self, answer: str) -> tuple[str, str] | None:
-        if not self.requires_edit or "?" in answer[-120:] or _BLOCKED.search(answer):
+    def completion(self) -> tuple[str, str] | None:
+        """Only explicit edit tasks require changes before any are observed."""
+        if not self.requires_edit and not self.revision:
             return None
         if self.known and self.revision == 0:
             return "no_change", "No workspace edit observed. Apply the requested change."

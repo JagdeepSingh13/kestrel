@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-
 from kestrel.core.types import ToolCall, ToolResult
 from kestrel.reliability.progress import Progress, snapshot
 from kestrel.reliability.watchdog import Watchdog
@@ -16,20 +14,20 @@ FAIL = ToolResult(call_id="t", content="AssertionError", is_error=True)
 
 def test_only_latest_revision_can_pass() -> None:
     state = Progress(True, require_check=True)
-    assert state.completion("Let's make the necessary changes.")
+    assert state.completion()
     state.observe(EDIT, OK, True)
-    assert state.completion("Done") == (
+    assert state.completion() == (
         "verify",
         "Run the project checks on the latest edit before reporting success.",
     )
     state.observe(CHECK, OK, False)
-    assert state.completion("Done") is None
+    assert state.completion() is None
     assert state.verified == 1
     state.observe(EDIT, OK, True)
     assert state.verified is None
-    assert state.completion("Done")
+    assert state.completion()
     state.observe(CHECK, FAIL, False)
-    assert state.completion("Done") == (
+    assert state.completion() == (
         "failed_check",
         "The last check still fails. Fix it before reporting success.",
     )
@@ -39,35 +37,37 @@ def test_check_repetition_still_trips_watchdog() -> None:
     state = Progress(True, require_check=True)
     watch = Watchdog()
     for _ in range(3):
-        signals = watch.after_tool(CHECK, FAIL, check=state.is_check(CHECK))
-        assert not any(s.level == "stuck" for s in signals)
-    assert watch.after_tool(CHECK, FAIL, check=True)[0].signal == "repeat"
+        signal = watch.after_tool(CHECK, FAIL, check=state.is_check(CHECK))
+        assert signal is None or signal.level == "warn"
+    signal = watch.after_tool(CHECK, FAIL, check=True)
+    assert signal and signal.level == "stuck" and signal.signal == "repeat"
     assert "Inspect" in state.observe(CHECK, FAIL, False)
     assert "same revision" in state.observe(CHECK, FAIL, False)
 
 
-@pytest.mark.parametrize(
-    "task", ["write a plan", "Explain the bug", "Fix it?", "Fix nothing, do not edit"]
-)
-def test_non_edit_turns_do_not_demand_edits(task: str) -> None:
-    policy = Progress.coder(task, "pytest")
-    assert policy.completion("Here is the plan.") is None
-    assert not policy.observe(CHECK, FAIL, False)
+def test_read_only_check_failure_does_not_demand_a_fix() -> None:
+    state = Progress(check_command="pytest")
+    assert not state.observe(CHECK, FAIL, False)
+    assert state.completion() is None
+    state.observe(EDIT, OK, True)
+    state.observe(CHECK, FAIL, False)
+    assert state.completion() == (
+        "failed_check",
+        "The last check still fails. Fix it before reporting success.",
+    )
 
 
-def test_unknown_metadata_and_explicit_blockers() -> None:
-    state = Progress.coder("Fix a bug", "pytest")
-    assert state.completion("Which module?") is None
-    assert state.completion("Blocked by missing dependencies.") is None
-    assert state.completion("All fixed.")
+def test_unknown_metadata_cannot_prove_no_change_or_verification() -> None:
+    state = Progress(True, "pytest")
+    assert state.completion()
     state.observe(EDIT, OK, None)
-    assert state.completion("Done.") is None
+    assert state.completion() is None
     state.observe(CHECK, OK, False)
     assert state.verified is None
 
 
 def test_shell_check_requires_exact_command() -> None:
-    state = Progress.coder("Fix the cache", "pytest -q")
+    state = Progress(check_command="pytest -q")
     for command, expected in [
         ("pytest -q", True),
         ("echo pytest -q", False),
@@ -78,10 +78,8 @@ def test_shell_check_requires_exact_command() -> None:
         assert state.is_check(call) is expected
 
 
-def test_stale_edit_and_retry_limits() -> None:
+def test_retry_limits() -> None:
     state = Progress(True, require_check=True)
-    stale = ToolResult(call_id="e", is_error=True, content="ERROR: old_text was not found")
-    assert "stale" in state.observe(EDIT, stale, False)
     for _ in range(3):
         assert state.needs_reminder("verify")
         assert not state.needs_reminder("verify")
@@ -103,11 +101,11 @@ def test_snapshot_ignores_caches_and_detects_creation_and_removal(tmp_path: Path
 
 
 def test_coder_requires_configured_check_after_an_edit() -> None:
-    state = Progress.coder("Fix totals", "make test")
+    state = Progress(check_command="make test")
     state.observe(EDIT, OK, True)
-    assert state.completion("Done")
+    assert state.completion()
     check = ToolCall(id="c", name="run_shell", arguments={"command": "make test"})
     state.observe(check, OK, False)
-    assert state.completion("Done") is None
+    assert state.completion() is None
     state.observe(EDIT, OK, True)
-    assert state.completion("Done")
+    assert state.completion()

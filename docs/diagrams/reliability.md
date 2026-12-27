@@ -10,8 +10,7 @@ Small models break tool calls in predictable ways. M4 catches those breaks, fixe
 - `providers/profiles.py` asks a local backend what the model can do (Ollama `/api/show`, `/api/ps`, `/api/tags`; llama.cpp `/props`; nothing elsewhere, and never a remote backend) and caches it in `~/.cache/kestrel/profiles.json`. `cli/agent_run.py` applies it before each run (refuse a model without tools, lower the window, thinking off).
 - `reliability/repair.py` is a pure function: model reply plus tool specs in, checked calls (or a corrective note) out. The loop calls it between the model and the tools.
 - `reliability/watchdog.py` watches the calls and results step by step and emits `loop_warning` and `stuck`. Since M4.5 the run's model ladder may step up to a bigger model instead (see [the ladder page](ladder.md)); with no rung left, stuck stops the run.
-- `reliability/nudge.py` (M4.2) is a pure check on a reply with no tool call: does it end by announcing an action ("Let me do that for you.")? If so the loop keeps the reply, adds one note as a user message starting `(Kestrel:` and asks again, once per run (`nudge` event). The context manager never treats such a note as the user's message, so the real task stays pinned.
-- M4.3: the nudge also fires once when a reply right after a failed tool makes no call (`kind: after_failure`; never after a permission refusal). Near the step limit the loop adds a countdown to each tool result. Long tool output is cut in the middle (start and end kept).
+- `reliability/progress.py` tracks workspace revisions and check results. The loop gives one generic retry for an empty reply or a tool failure. A permission denial suppresses the retry.
 - Tools raise `ToolError` for failures the model should fix (no such file, no match); the result is `is_error`, so the watchdog's "errors in a row" counts it and it is not wrapped as untrusted.
 - Every model request logs the exact messages sent; `/trace ID --prompt N` shows them, and `/trace export` saves a step as a case for `tests/fixtures/bad_outputs/` (48 cases so far, one test runs them all).
 
@@ -59,13 +58,9 @@ write_file expects: {"path": string, "content": string, "overwrite": boolean (op
 Call it again with valid arguments.
 ```
 
-A reply that announces but does not act (M4.2, qwen3:8b, from the owner's chat):
+### Example with a configured test command
 
-```text
-# before: the turn ended here and nothing happened
-assistant: ... I need to open the file, add the new entry, and save it. Let me do that for you.
-# after: one note, one more try
-user: (Kestrel: you said you would do something but made no tool call, so nothing happened.
-       If a tool is needed, call it now. Otherwise give your final answer.)
-# run log: {"type": "nudge", "data": {"said": "... Let me do that for you."}}
-```
+1. A file changes and the workspace advances to revision 1.
+2. The model replies “Done.” The loop records a `verify` reminder because revision 1 has no passing check.
+3. The configured command succeeds without changing files. Revision 1 is verified.
+4. The same reply can now end the run.

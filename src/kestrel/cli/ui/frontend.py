@@ -143,14 +143,7 @@ class CliFrontend:
             case EventType.nudge:
                 self._stop_spinner()
                 self._before_nudge = self._reply
-                why = {
-                    "no_change": "No edit observed",
-                    "failed_check": "Checks still failing",
-                    "verify": "Latest edit needs verification",
-                    "empty": "Empty reply",
-                    "after_failure": "Tool failed and the model stopped",
-                    "promise": "Action announced without a tool call",
-                }.get(_str(data.get("kind")), "Incomplete reply")
+                why = describe_nudge(data)
                 err_console.print(Text(f"  ↻ {why}. Retrying once.", style="dim"))
             case EventType.step_up:
                 self._stop_spinner()
@@ -408,6 +401,17 @@ def summarize_result(content: JSONValue) -> str:
     if len(lines) > PREVIEW_LINES:
         shown += f"\n… +{len(lines) - PREVIEW_LINES} lines"
     return shown
+
+
+def describe_nudge(data: JSONObject) -> str:
+    return {
+        "no_change": "No edit observed",
+        "failed_check": "Checks still failing",
+        "verify": "Latest edit needs verification",
+        "empty": "Empty reply",
+        "after_failure": "Tool failed and the model stopped",
+        "promise": "Action announced without a tool call",
+    }.get(_str(data.get("kind")), "Incomplete reply")
 
 
 def describe_web(data: JSONObject) -> str:
