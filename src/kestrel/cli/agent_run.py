@@ -1,5 +1,4 @@
-"""Start one agent run with live output and a log file. Shared by the shell (every message
-is a run) and the terminal's `kestrel run`, so both behave the same."""
+"""Run an agent with live output and logging for both shell and CLI."""
 
 import asyncio
 import contextlib
@@ -9,8 +8,8 @@ from pathlib import Path
 from rich.markup import escape
 
 from kestrel.agents.schema import AgentConfig
-from kestrel.cli.frontend import BottomBox, CliFrontend
-from kestrel.cli.output import err_console, window_fix
+from kestrel.cli.ui.frontend import BottomBox, CliFrontend
+from kestrel.cli.ui.output import err_console, window_fix
 from kestrel.core.config import KestrelConfig, ProviderConfig
 from kestrel.core.context import ContextManager
 from kestrel.core.events import EventBus
@@ -58,23 +57,13 @@ def start_run(
     session_id: str | None = None,
     mcp_hub: McpHub | None = None,
 ) -> RunResult | None:
-    """Run `task` with `agent` to the end. Returns None if it could not start or the user
-    pressed Ctrl-C.
-
-    `conversation` carries earlier turns (the shell); the run adds to it. A turn that is
-    stopped or fails is taken back out, so the next message starts from the last good one.
-    `think=False` (the default) asks the model not to think first; None leaves it be.
-    `seen_files` remembers which files the model has read, across a shell conversation.
-    `uppers` are the ladder's rungs above `model` (M4.5); `start` > 0 begins that many
-    rungs up (`/up`). `cloud` is the shell's `/cloud on`: cloud models are allowed for
-    this session even if the agent file does not say `allow_cloud`.
-    """
+    """Keep completed turns in the conversation. Return None on cancellation or startup failure."""
     # Explicit chat consent covers inference only. MCP still checks agent.allow_cloud.
     if provider_config.is_remote and not (agent.allow_cloud or cloud_chat):
         err_console.print(
             f"[red]Agent {escape(agent.name)} may not use a remote backend[/red] "
-            f"({escape(provider_config.base_url)}). Switch back with /provider, or set "
-            "allow_cloud: true in its file. (/cloud on is for stuck steps only.)"
+            f"({escape(provider_config.base_url)}). Choose a local backend at startup or set "
+            "allow_cloud: true in its file. (/model cloud on is for stuck steps only.)"
         )
         return None
     cache = ProfileCache(cache_path(env))

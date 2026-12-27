@@ -10,8 +10,8 @@ from kestrel.core.types import (
     Provider,
     Role,
 )
-from kestrel.providers.fake import FakeProvider
 from kestrel.safety.paths import Workspace
+from tests.providers.fake import FakeProvider
 
 type Line = str | type[BaseException]
 

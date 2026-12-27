@@ -1,28 +1,4 @@
-"""Repair pipeline (spec 5.2, M4 piece 2): turn a model reply into tool calls that are safe
-to run, fixing the predictable ways small models break them.
-
-`repair(message, specs)` is a pure function: no I/O, no provider, no tools. The loop
-calls it between the model's reply and the tools. Steps, each recorded as a `Fix`:
-
-1. Find the calls: the native tool-call field, else a call written in the text
-   (```json block, <tool_call> tags, or the whole reply as JSON). A text call must name
-   a tool exactly (up to case and `-`/`_`) and stand mostly alone, so JSON data or a
-   quoted document inside an answer stays an answer.
-2. Fix the JSON: code fences, trailing commas, single quotes, Python literals, missing
-   closing brackets, arguments encoded twice, arguments wrapped again. Never complete a
-   cut-off string or number: that would run a call with data the model never wrote.
-3. Fix the tool name: case, `-` vs `_`, a `functions.` prefix, then a small edit distance
-   when exactly one tool is that close. After such a guess, a dropped argument rejects.
-4. Check the arguments against the tool's schema: coerce "5" to 5 and "true" to true,
-   drop arguments the tool does not take; a missing or uncoercible one is a problem.
-5. Unescape double-escaped new lines, only in text arguments (`ToolSpec.text_args`), only
-   when there is no real new line, at least two literal `\\n` outside quoted strings (a
-   one-line `print("a\\nb")` is left alone) and no Windows path.
-6. One call per step: only the first runs, so the model cannot guess a later result.
-
-Repairs that could change what a correct call means are refused: a call that cannot be
-used yields `problem`, a short note for the model; the loop sends it back.
-"""
+"""Recover one schema-checked tool call from a reply. Reject ambiguous or truncated values."""
 
 import ast
 import json
@@ -118,9 +94,6 @@ def repair(
     return Repaired(calls=[checked], fixes=fixes, dropped=dropped, content=content)
 
 
-# Step 1: a call written in the text
-
-
 def _call_from_text(
     content: str | None, by_name: dict[str, ToolSpec], fixes: list[Fix], step: int
 ) -> tuple[ToolCall, str | None] | None:
@@ -148,9 +121,6 @@ def _call_from_text(
         call = ToolCall(id=f"call_text_{step}", name=name, arguments_text=json.dumps(arguments))
         return call, prose or None
     return None
-
-
-# Step 2: the JSON
 
 
 def _read_json(text: str) -> tuple[JSONValue, bool]:
@@ -271,9 +241,6 @@ def _describe(value: JSONValue) -> str:
     if isinstance(value, str):
         return "a string"
     return "a single value"
-
-
-# Steps 3 to 5: one call
 
 
 def _check(
@@ -424,9 +391,6 @@ def _double_escaped(text: str) -> bool:
     outside: list[int] = []
     _outside_strings(text, lambda part: outside.append(part.count("\\n")) or part)
     return sum(outside) >= MIN_ESCAPED_NEWLINES
-
-
-# The note for the model
 
 
 def _note(spec: ToolSpec, reason: str) -> str:

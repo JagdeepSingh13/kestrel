@@ -1,10 +1,4 @@
-"""File tools: read, list, search, write, append and edit inside the workspace (spec 8.3).
-
-Every path goes through `ctx.workspace.resolve`, the path jail, before anything is opened.
-Outputs are shaped for small context windows: line numbers and totals up front, limits on
-how much comes back at once. Tools that change a file say exactly what changed and show
-the changed lines, so the model (and you) can check the result without another call.
-"""
+"""Read and edit workspace files through the path and permission checks."""
 
 import itertools
 import os
@@ -269,8 +263,7 @@ def edit_file(
     if not old_text.strip():
         raise ToolError("old_text is empty. To add at the end use append_file.")
     lines = _lines(old, keep_ends=True)
-    # Small models copy read_file's "12| " prefixes and lose trailing spaces: match by
-    # whole lines with those ignored, but only ever replace a single place.
+    # Ignore copied line numbers and trailing spaces only for a unique match.
     unnumbered = _without_numbers(old_text)
     wanted = [line.rstrip() for line in _lines(unnumbered)]
     plain = [line.rstrip() for line in lines]

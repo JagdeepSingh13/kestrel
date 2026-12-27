@@ -1,12 +1,4 @@
-"""Separate `<think>...</think>` reasoning from answer text.
-
-Some reasoning models (qwen3, deepseek-r1) put their thinking inside the content as
-`<think>` tags instead of a separate field. Kestrel keeps reasoning apart so the
-answer, and later the tool-call parser, only sees the answer.
-
-Streaming makes this tricky: a tag can arrive split across pieces (`"<thi"` + `"nk>"`).
-`ThinkSplitter` holds back only the few characters that could still become a tag.
-"""
+"""Separate streamed reasoning from the answer, including tags split across chunks."""
 
 OPEN_TAG = "<think>"
 CLOSE_TAG = "</think>"

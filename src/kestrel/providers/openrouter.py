@@ -1,9 +1,4 @@
-"""OpenRouter's model list (M4.5): which models take tools, their window, free or paid.
-
-Asked only when you list models on an OpenRouter provider or a run first steps up to
-it: one GET of `/models?supported_parameters=tools` (no key needed to read it). Nothing
-identifying is sent (no app name or referrer headers).
-"""
+"""Load model capabilities, context limits and pricing from OpenRouter."""
 
 import math
 from dataclasses import dataclass

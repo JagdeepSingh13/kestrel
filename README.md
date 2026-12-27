@@ -11,7 +11,7 @@ feeds results back to the model and can hand a stalled task to a stronger model.
 [Walk through a real repair and the step-up policy](docs/HARNESS.md) or
 [compare Plain Bash, Kestrel+tools and Kestrel+Bash](docs/EVALUATION.md#compare-bash-and-structured-editing).
 
-[See the M6 experiment, results and reproducible reports](evals/results/README.md).
+[Explore the tasks and latest results](evals/README.md).
 
 ## Quick start
 
@@ -57,7 +57,7 @@ from the checkout. To work on Kestrel itself, use the
 
 Type a request in the project folder. Use `/model` to change models during a conversation,
 `/tools` to inspect permissions, and `/help` to browse commands. For cloud models,
-`/cloud setup` stores your OpenRouter key in the OS credential store. Continuing a
+`/model cloud setup` stores your OpenRouter key in the OS credential store. Continuing a
 conversation with a cloud model can send previous messages and tool results to OpenRouter.
 
 See the [usage guide](docs/USAGE.md) for commands, cloud setup, PDFs, traces and the Python API.

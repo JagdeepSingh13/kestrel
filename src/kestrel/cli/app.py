@@ -1,7 +1,6 @@
 """Typer application: the `kestrel` command."""
 
 import asyncio
-import json
 import os
 import shutil
 import sys
@@ -17,15 +16,12 @@ from typer.core import TyperGroup
 
 from kestrel.__about__ import __app_name__, __version__
 from kestrel.agents.loader import AgentError, load_agent
-from kestrel.cli import agent_run, output
+from kestrel.cli import agent_run
 from kestrel.cli.agent_run import start_run
-from kestrel.cli.output import console, describe_usage, err_console, print_reports
-from kestrel.cli.trace import (
-    inspection,
-    print_comparison,
-    print_prompt,
+from kestrel.cli.ui.output import console, describe_usage, err_console, print_reports, stream_answer
+from kestrel.cli.ui.trace import (
     print_run_list,
-    print_trace,
+    show_run,
 )
 from kestrel.core.config import (
     ConfigError,
@@ -34,10 +30,11 @@ from kestrel.core.config import (
     default_data_dir,
     load_config,
 )
-from kestrel.core.events import find_run, runs_dir
+from kestrel.core.events import runs_dir
 from kestrel.core.types import Message, ModelResponse, ProviderError, Role, StopReason
 from kestrel.ladder import RungSpec, ladder_home, parse_rung
 from kestrel.providers.discovery import Status, discover
+from kestrel.providers.openai_compat import open_provider
 from kestrel.safety.paths import PathNotAllowedError, Workspace
 from kestrel.tools.mcp import McpHub
 
@@ -182,8 +179,8 @@ async def _ask(
     show_thinking: bool,
     think: bool | None,
 ) -> ModelResponse:
-    async with output.open_provider(name, config) as provider:
-        return await output.stream_answer(
+    async with open_provider(name, config) as provider:
+        return await stream_answer(
             provider, messages, model=model, show_thinking=show_thinking, think=think
         )
 
@@ -232,7 +229,7 @@ def run(
             workspace=workspace,
             provider_name=provider_name,
             provider_config=provider_config,
-            open_provider=output.open_provider,
+            open_provider=open_provider,
             model=model_name,
             env=os.environ,
             uppers=_agent_rungs(chosen.model, model_name, config, provider_name),
@@ -269,43 +266,24 @@ def trace(
     if list_runs:
         print_run_list(directory, console)
         return
-    path = find_run(directory, run)
-    if path is None:
-        err_console.print(f"[red]No single run matches {escape(run)!r}.[/red]")
-        print_run_list(directory, err_console)
+    if not show_run(directory, run, full=full, prompt=prompt, compare=compare, as_json=as_json):
         raise typer.Exit(2)
-    try:
-        if as_json or compare is not None:
-            data = inspection(path, compare)
-            if as_json:
-                typer.echo(json.dumps(data, ensure_ascii=False))
-            else:
-                print_comparison(data, console)
-        elif prompt is not None:
-            if not print_prompt(path, prompt, console):
-                raise LookupError(f"No logged prompt for step {prompt}.")
-        else:
-            print_trace(path, console, full=full)
-    except LookupError as exc:
-        err_console.print(str(exc), markup=False)
-        raise typer.Exit(2) from None
-    except (OSError, ValueError):
-        err_console.print("Could not read the run log. It may be empty or damaged.")
-        raise typer.Exit(2) from None
 
 
 def _start_shell(
     model: str | None, provider: str | None, resume: str | None = None, *, coder: bool = False
 ) -> None:
     from kestrel.cli.project import PREFERRED_MODEL, local_models, project_env, project_workspace
-    from kestrel.cli.prompt import input_history
     from kestrel.cli.shell import Session, Shell
-    from kestrel.cli.tui import Tui
+    from kestrel.cli.ui.prompt import input_history
+    from kestrel.cli.ui.tui import Tui
 
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         err_console.print("Open an interactive terminal or use kestrel run.")
         raise typer.Exit(2)
     config = _load_config_or_exit()
+    previous = console.no_color, err_console.no_color
+    console.no_color = err_console.no_color = False
     try:
         workspace = project_workspace(config)
         env = project_env(workspace.root, os.environ)
@@ -315,9 +293,7 @@ def _start_shell(
         session = Session(
             provider=provider_name, model=model or first_model or config.default_model, agent=agent
         )
-        shell = Shell(
-            config, session, open_provider=output.open_provider, env=env, workspace=workspace
-        )
+        shell = Shell(config, session, open_provider=open_provider, env=env, workspace=workspace)
         if resume:
             shell.handle(f"/resume {resume}")
             if coder:
@@ -343,6 +319,8 @@ def _start_shell(
     ) as exc:
         err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(2) from None
+    finally:
+        console.no_color, err_console.no_color = previous
 
 
 def _resolve_or_exit(provider: str | None, model: str | None) -> tuple[str, ProviderConfig, str]:

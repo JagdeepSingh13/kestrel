@@ -1,8 +1,4 @@
-"""Find which backends are running and what they serve (`kestrel doctor`, spec 4.2).
-
-Every configured provider is probed in parallel with `GET {base_url}/models` and a short
-timeout. Nothing here changes any backend; it only asks.
-"""
+"""Probe local backends for available models."""
 
 import asyncio
 from collections.abc import Mapping
@@ -15,14 +11,16 @@ import httpx
 from kestrel.core.config import ProviderConfig
 from kestrel.core.types import BackendUnreachableError, ProviderError
 from kestrel.providers.openai_compat import OpenAICompatProvider
+from kestrel.providers.profiles import OLLAMA_PORT, PORT_KINDS, SHARED_PORT
 
 PROBE_TIMEOUT_SECONDS = 1.5
 
-# What usually listens on each default port. 8080 is shared by llama.cpp and mlx-lm,
-# so it is fingerprinted instead (gap 2).
-KIND_BY_PORT: dict[int, str] = {11434: "Ollama", 1234: "LM Studio", 8000: "vLLM"}
-SHARED_PORT = 8080
-OLLAMA_PORT = 11434
+BACKEND_LABELS = {
+    "ollama": "Ollama",
+    "lmstudio": "LM Studio",
+    "vllm": "vLLM",
+    "llamacpp": "llama.cpp or mlx-lm",
+}
 
 OLLAMA_CONTEXT_WARNING = (
     "Ollama gives models only 4K tokens of context on machines with under 24GB of GPU "
@@ -148,6 +146,5 @@ async def _fingerprint_shared_port(
 
 
 def _kind_by_port(port: int | None) -> str:
-    if port == SHARED_PORT:
-        return "llama.cpp or mlx-lm"
-    return KIND_BY_PORT.get(port or 0, "OpenAI-compatible")
+    kind = PORT_KINDS.get(port or 0, "other")
+    return BACKEND_LABELS.get(kind, "OpenAI-compatible")

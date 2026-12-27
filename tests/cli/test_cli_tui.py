@@ -15,11 +15,11 @@ from prompt_toolkit.output import DummyOutput
 
 from kestrel.agents.schema import AgentConfig
 from kestrel.cli.shell import Session, Shell
-from kestrel.cli.tui import MENU_GRACE_SECONDS, Tui
+from kestrel.cli.ui.tui import MENU_GRACE_SECONDS, Tui
 from kestrel.core.config import KestrelConfig, ProviderConfig
 from kestrel.core.types import JSONObject, Message, Provider, Role, StreamChunk, ToolSpec
-from kestrel.providers.fake import FakeProvider
 from kestrel.safety.paths import Workspace
+from tests.providers.fake import FakeProvider
 
 
 def run_tui(tmp_path: Path, fake: FakeProvider, keys: Callable[[PipeInput, Tui], None]) -> Tui:

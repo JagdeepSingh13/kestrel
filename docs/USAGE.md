@@ -1,29 +1,33 @@
 # Using Kestrel
 
-| Command | Does |
+Type `/` to browse commands. Tab completes names and options.
+
+| Command | What it does |
 |---|---|
-| `/help` | everyday commands. Use `/help all` for the full list |
-| `/chat`, `/code [NAME]` | switch to general chat or coding, optionally in a subfolder |
-| `/context` | inspect the token budget |
-| `@`, Ctrl+J, Ctrl+O | complete a file path, add a line, show the last trace |
-| `/model` | switch between local and OpenRouter models in the same chat or coding session. Filter with `/model search qwen` |
-| `/provider [name]` | list backends, or switch |
-| `/retry [up]` | send your last message again; `up` sends it to the bigger model, with the answer you rejected |
-| `/color on` or `/color off` | override terminal colors for this session. Blue marks your messages, cyan marks replies, yellow marks tools and magenta marks cloud mode |
-| `/cloud` | OpenRouter setup, credentials and escalation |
-| `/ladder [models\|off]`, `/up` | show or set the models to step up to; start the next message one model up |
-| `/think [on\|off\|show\|hide]` | let the model think first (off by default), and show or hide it |
-| `/profile [probe]` | what Kestrel knows about the model: tools, thinking, real window |
-| `/trace [id] [--full]` | a run step by step (`/trace list` for recent runs, `--prompt N` for exactly what the model saw) |
-| `/report-failure [id]` | save a bad step as a test case, secrets removed (`--step N`) |
-| `/agent`, `/agent NAME` | list agents, or switch (keeps the conversation) |
-| `/tools` | the agent's tools and permissions |
-| `/workspace [NAME]` | the agents' folder; `NAME` limits them to one folder in it (a repo) |
-| `/clear` | start a new conversation (the old one stays saved) |
-| `/resume list`, `/resume [id\|last]` | list saved conversations; pick one up (`kestrel --resume last` from a terminal) |
-| `/mcp [tools\|restart] [name]` | MCP servers from your config, their tools; restart one |
-| `/doctor` | check which backends are running |
-| `/exit` | leave (also Ctrl-D) |
+| `/model` | Pick a local or OpenRouter model. Filter with `/model search qwen`. |
+| `/chat` | Return to general chat in the same conversation. |
+| `/code [NAME]` | Start coding here or in a subfolder. |
+| `/tools` | List tools and permissions. Use `/tools context` for the token budget. |
+| `/workspace NAME` | Change folders. Use `/workspace /` to reset. Switching folders clears the conversation. |
+| `/clear` | Start a fresh conversation. Saved chats remain available. |
+| `/resume` | Pick a saved chat, use `/resume list` or `/resume last`. |
+| `/retry` | Retry the previous message. Use `/retry up` for the next configured model. |
+| `/trace` | Inspect the latest run. Use `/trace list` for recent runs or `/trace export [id] --step N` to save a redacted test case. |
+| `/help` | Show all commands available in this session. |
+| `/exit` | Quit. Ctrl+D also works. |
+
+Use `@` for file completion, Ctrl+J for a new line and Ctrl+O for the latest trace.
+The status bar shows context usage. The interactive shell enables color even when it inherits `NO_COLOR`.
+
+### Less frequent actions
+
+- `/model info [probe]` shows or refreshes the local model profile.
+- `/model think on|off` controls reasoning. `/model think show|hide` controls its display.
+- `/model cloud setup` configures OpenRouter. Cloud sessions hide local setup and management actions. Select a local model to use them again.
+- `/tools mcp` lists configured servers. Use `/tools mcp tools NAME` or `/tools mcp restart NAME` when needed.
+- `/trace ID --prompt N` shows the prompt at step N. `/trace ID --full` expands the timeline.
+
+### Custom agents
 
 An agent is a YAML file: which model, what instructions, which tools, how careful to be.
 
@@ -59,14 +63,14 @@ answer; Kestrel does not infer a passing test suite from an arbitrary successful
 
 ### OpenRouter setup and chat
 
-1. Start `kestrel` and type `/cloud setup`. Wait for the masked prompt before pasting your [OpenRouter key](https://openrouter.ai/settings/keys). Kestrel verifies a new key and saves it in the OS credential store (Keychain on macOS). If the store is unavailable, setup stops. You can also supply `OPENROUTER_API_KEY` in the environment, which takes precedence on launch.
+1. Start `kestrel` and type `/model cloud setup`. Wait for the masked prompt before pasting your [OpenRouter key](https://openrouter.ai/settings/keys). Kestrel verifies a new key and saves it in the OS credential store (Keychain on macOS). If the store is unavailable, setup stops. You can also supply `OPENROUTER_API_KEY` in the environment, which takes precedence on launch.
 2. Pick a tool-capable model. Free choices appear first. Kestrel remembers the model across projects and enables escalation for this session. Use `/model search free`, `/model search paid` or `/model search qwen` to change it. Prices are token estimates with 500 output tokens and exclude additional charges.
 3. Enter `/model`, select a cloud model and choose **Continue here** to keep the current conversation or **Separate chat** to leave earlier messages on your machine. Both options offer the active agent's tools or no tools. Continuing sends prior messages and tool results that fit the model's context window to OpenRouter. **Agent instructions, file contents and command output may be sent automatically when tools are enabled.** Paid models can charge for each turn.
 4. Switch between `/code` and `/chat` without changing models. Use `/tools` to check permissions. If you chose no tools, Kestrel asks before enabling them. Pick a local model in `/model` to switch back. Shared conversations keep both models' replies and resume locally. Separate cloud chats leave your original session unchanged and cannot be resumed. Input history and run logs remain local.
 
 Use **`/model`** to switch mid-conversation. The interactive picker reads the current local backend and OpenRouter’s public tool-capable model list. Browsing sends no messages or key. Confirm a cloud selection to share conversation context. For direct switches use `/model openrouter:vendor/model` or `/model local:qwen3:8b`. From a separate cloud chat, selecting a local model continues that thread locally in its own saved session. Choose **Return to previous chat** in `/model` to restore the original thread.
 
-On later launches, use `/model` directly. For occasional coding help, use `/up` for the next message or `/retry up` for the previous one. Use `/cloud on` to restore the saved model for escalation and `/cloud off` to disable session escalation. The saved preference alone never starts cloud chat. Use `/cloud key` to replace the key or `/cloud forget` to remove the saved key and model. This leaves environment variables and the key at OpenRouter unchanged.
+On later launches, use `/model` directly. For occasional coding help, use `/model up` for the next message or `/retry up` for the previous one. Use `/model cloud on` to restore the saved model for escalation and `/model cloud off` to disable session escalation. The saved preference alone never starts cloud chat. Use `/model cloud key` to replace the key or `/model cloud forget` to remove the saved key and model. This leaves environment variables and the key at OpenRouter unchanged.
 
 ### Reading PDFs
 

@@ -1,9 +1,4 @@
-"""Assemble a streamed `/chat/completions` reply (Server-Sent Events).
-
-The backend sends one `data: {...}` line per piece of the reply, then `data: [DONE]`.
-`StreamAssembler` turns each line into `StreamChunk`s as it arrives and, at the end,
-builds the complete `ModelResponse`. No network here: the provider feeds it lines.
-"""
+"""Assemble a chat completion from server-sent events."""
 
 import json
 

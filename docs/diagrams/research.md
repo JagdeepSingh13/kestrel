@@ -11,7 +11,7 @@ One `research(question)` tool. Kestrel runs a fixed pipeline inside it (search, 
 - `tools/web/text.py`: HTML to plain text with the standard library (skips scripts, menus, headers, footers; prefers `<article>` or `<main>`).
 - `tools/research.py`: the tool. Fetches only links from this call's search results, plus links you pasted yourself in the conversation. Asks the summarizer, then writes the sources list itself (small models garble URLs).
 - `ToolContext` gets `complete` (one model call: the agent's own model, thinking off) and `emit` (log events), both set by the run. Tools still know nothing about providers.
-- A built-in `researcher` agent (`research`, `write_file`, `ask_user`): `/agent researcher` in the shell. The default agent stays offline.
+- A built-in `researcher` agent (`research`, `write_file`, `ask_user`): `kestrel run --agent researcher "question"` in a terminal. The default agent stays offline.
 
 ## How one call runs
 

@@ -2,65 +2,11 @@
 
 from rich.markup import escape
 
-from kestrel.cli import agent_run, credentials, model_commands
-from kestrel.cli.output import describe_profile, err_console
+from kestrel.cli import agent_run
+from kestrel.cli.commands import credentials, models
 from kestrel.cli.shell import RETRY_MARK, Shell
-from kestrel.core.config import ConfigError
-from kestrel.ladder import ladder_home, looks_remote, parse_rung
+from kestrel.cli.ui.output import describe_profile, err_console
 from kestrel.providers.profiles import THINK_STYLES, ProfileCache, backend_kind, cache_path
-
-
-def ladder(shell: Shell, arg: str) -> bool:
-    """Show or change the sequence of models for escalation."""
-    session = shell.session
-    if arg == "off":
-        session.ladder = []
-        err_console.print("Ladder off: only the current model.")
-        return True
-    if arg:
-        first, *rest = arg.split()
-        try:
-            home = ladder_home(shell.config, session.agent.provider)
-            for name in [first, *rest]:
-                parse_rung(name, shell.config, home)
-        except (ConfigError, ValueError) as exc:
-            err_console.print(f"[red]{escape(str(exc))}[/red]")
-            return True
-        for name in [first, *rest]:
-            if (meant := looks_remote(name, shell.config)) is not None:
-                err_console.print(
-                    f"[red]{escape(name)} has no provider prefix, so it would run on "
-                    f"{escape(home)}.[/red] For the cloud write {escape(meant)}"
-                )
-                return True
-        session.model = first
-        session.ladder = rest
-    uppers = shell.ladder_names()
-    home = ladder_home(shell.config, session.agent.provider)
-    shown = (
-        [_where(n, shell, home) for n in [session.model or "(no model)", *uppers]]
-        if uppers
-        else [session.model or "(no model)"]
-    )
-    err_console.print(f"Ladder: {escape(' then '.join(shown))}")
-    if not uppers:
-        err_console.print("[dim]Only one rung. Set more with /ladder MODEL MODEL ...[/dim]")
-    else:
-        err_console.print(
-            "[dim]A stuck step goes one rung up, then back down after one good step "
-            "(at most 2 step-ups per run). Cloud rungs need cloud on (/cloud on) and "
-            "your yes for each step.[/dim]"
-        )
-    return True
-
-
-def _where(name: str, shell: Shell, home: str) -> str:
-    """`qwen3:8b (ollama)`: each rung with the backend it runs on."""
-    try:
-        spec = parse_rung(name, shell.config, home)
-    except ValueError:
-        return name
-    return spec.label if spec.remote else f"{spec.model} ({spec.provider})"
 
 
 def retry(shell: Shell, arg: str) -> bool:
@@ -73,8 +19,7 @@ def retry(shell: Shell, arg: str) -> bool:
         return True
     if up and not shell.ladder_names():
         err_console.print(
-            "No model above the current one. Add one with /cloud setup (OpenRouter) "
-            "or /ladder MODEL MODEL."
+            "No next model configured. Use /model cloud setup or select a model with /model."
         )
         return True
     history = shell.session.conversation.history
@@ -112,41 +57,25 @@ def _prepare_up(shell: Shell) -> bool:
         and not shell.session.cloud
         and credentials.preferred(shell.env)
     ):
-        model_commands.cloud(shell, "on")
+        models.cloud(shell, "on")
         return shell.session.cloud
     return True
 
 
 def up(shell: Shell, arg: str) -> bool:
     """Start the next message one rung higher."""
+    if arg:
+        err_console.print("Use /model up for the next message.")
+        return True
     if not _prepare_up(shell):
         return True
     if not shell.ladder_names():
-        err_console.print("No rung above the current model. Set one with /ladder.")
+        err_console.print(
+            "No next model configured. Use /model cloud setup or select a model with /model."
+        )
         return True
     shell.session.up = 1
     err_console.print("Your next message starts one rung up.")
-    return True
-
-
-def provider(shell: Shell, arg: str) -> bool:
-    """List backends or change the active backend."""
-    if not arg:
-        for name, config in shell.config.providers.items():
-            marker = "*" if name == shell.session.provider else " "
-            err_console.print(f" {marker} {escape(name):<10} {escape(config.base_url)}")
-        return True
-    try:
-        config = shell.config.provider(arg)
-    except ConfigError as exc:
-        err_console.print(f"[red]{escape(str(exc))}[/red]")
-        return True
-    shell.session.provider = arg
-    shell.model_names = []
-    err_console.print(f"Provider: {escape(arg)} ({escape(config.base_url)})")
-    if config.is_remote:
-        err_console.print("[bold yellow]REMOTE[/bold yellow]: your messages leave this machine.")
-    err_console.print("[dim]Model names differ between backends; /model lists this one's.[/dim]")
     return True
 
 
@@ -159,7 +88,9 @@ def think(shell: Shell, arg: str) -> bool:
     elif word in ("show", "hide"):
         session.show_thinking = word == "show"
     elif word:
-        err_console.print("Usage: /think on|off (let the model think) or /think show|hide.")
+        err_console.print(
+            "Usage: /model think on|off (let the model think) or /model think show|hide."
+        )
         return True
     thinking = "on" if session.think else "off (faster)"
     shown = "shown" if session.show_thinking else "hidden"
@@ -194,7 +125,7 @@ def profile(shell: Shell, arg: str) -> bool:
         known = shell.run_async(agent_run.probe_profile(name, config.base_url, model, known))
         cache.save(known)
     elif arg:
-        err_console.print("Usage: /profile, or /profile probe to ask the backend again.")
+        err_console.print("Usage: /model info, or /model info probe to ask the backend again.")
         return True
     for line in describe_profile(known, shell.session.agent.context.window):
         err_console.print(line, highlight=False)

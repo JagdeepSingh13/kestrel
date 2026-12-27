@@ -1,14 +1,4 @@
-"""Tools that run programs: `run_shell` and `python_exec` (spec 8.3, M3 decisions).
-
-Not a sandbox. What protects you instead:
-- both default to `confirm`: you see the exact command or code and answer y/n/a;
-- they run with the workspace folder as the current directory;
-- a hard time limit kills the whole process group, and output is capped;
-- environment variables named like *KEY*, *TOKEN*, *SECRET*, *PASSWORD* are removed,
-  so a command the model writes cannot read your API keys.
-A command can still name absolute paths outside the workspace; the path jail only
-guards Kestrel's own file tools. That is why these tools ask first.
-"""
+"""Run commands with time and output limits. The working directory does not confine file access."""
 
 import asyncio
 import codecs

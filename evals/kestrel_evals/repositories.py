@@ -61,7 +61,7 @@ class Repo(BaseModel):
 
 def repositories() -> list[Repo]:
     """Load the three development and two reserved tasks."""
-    data = files(__package__).joinpath("repos.yaml").read_text("utf8")
+    data = files(__package__).joinpath("tasks", "repos.yaml").read_text("utf8")
     return [Repo.model_validate(item) for item in yaml.safe_load(data)]
 
 

@@ -1,9 +1,4 @@
-"""Permissions: allow, confirm or deny each tool call (spec 8.3, CLAUDE.md security).
-
-Each tool has a default level (`ToolSpec.permission`). An agent file may override it;
-loosening a default needs `--trust-agent` (checked by the agent loader, gap 7). This
-class applies the final levels during a run and asks the user for `confirm` calls.
-"""
+"""Decide whether a tool call is allowed, denied or needs confirmation."""
 
 from collections.abc import Awaitable, Callable, Mapping
 

@@ -1,10 +1,4 @@
-"""The agent loop (spec section 6): ask the model, run the tools it asks for, feed the
-results back, repeat until it answers or a budget runs out.
-
-It only knows the `Provider` and `Toolbox` protocols and the event bus; it never imports
-a concrete provider, tool or frontend (CLAUDE.md rule 5). Every step is an event.
-M4 adds tool-call repair and loop detection; M3 adds permission checks.
-"""
+"""Ask the model for an action, execute it and feed the result back until the run ends."""
 
 import asyncio
 import time
@@ -118,14 +112,7 @@ async def run_agent(
     snapshot: Callable[[], Snapshot | None] | None = None,
     evidence: FileEvidence | None = None,
 ) -> RunResult:
-    """Run one task to the end and return what happened.
-
-    Backend failures end the run with `stopped_reason=error` (not an exception).
-    Cancellation (Ctrl-C) logs `run_end` with `cancelled`, then propagates.
-    Models come from `ladder` (M4.5), or else the one `provider` and `model`. When the
-    run is stuck (watchdog or repairs) the ladder may step up to a bigger model, which
-    gets a short handoff note; with no rung left the run stops with `loop`.
-    """
+    """Escalate stalled runs. Return backend errors and propagate cancellation."""
     if ladder is None:
         if provider is None or model is None:
             raise ValueError("run_agent needs a ladder, or a provider and a model")
@@ -468,8 +455,7 @@ async def _ask_model(
             "provider": rung.provider.name,
             "message_count": len(prompt.messages),
             "est_tokens": prompt.est_tokens,
-            # Exactly what the model is shown this step, after trimming (big ones go to a
-            # side file). With `tool_specs` in run_start, a step can be replayed or reported.
+            # Replay needs the trimmed prompt the model actually saw.
             "messages": [_message_data(m) for m in prompt.messages],
         },
     )

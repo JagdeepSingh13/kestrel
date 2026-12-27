@@ -1,9 +1,4 @@
-"""Scrub secrets from anything written to disk (spec gaps 6 and 11).
-
-Two sources of secrets:
-1. The values of environment variables whose names contain KEY, TOKEN, SECRET or PASSWORD.
-2. Well-known secret formats (API keys, bearer tokens), even if they are not in the env.
-"""
+"""Mask secrets before writing run data to disk."""
 
 import re
 from collections.abc import Mapping

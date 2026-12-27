@@ -1,9 +1,4 @@
-"""`/report-failure`: turn one step of a run into a failure-corpus case (spec 5.6).
-
-The case has the shape of `tests/fixtures/bad_outputs/*.json`: where it came from, the
-tools involved, the model's reply exactly as received, and an `expect` block for you to
-fill in. It is written locally with secrets removed; nothing is ever uploaded.
-"""
+"""Turn a failed run step into a reproducible test case."""
 
 import json
 from collections.abc import Callable

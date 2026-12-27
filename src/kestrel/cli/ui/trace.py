@@ -9,13 +9,47 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from kestrel.cli.frontend import describe_web
-from kestrel.cli.output import window_fix
+from kestrel.cli.ui.frontend import describe_web
+from kestrel.cli.ui.output import console, err_console, window_fix
 from kestrel.core.events import find_run, first_task, load_value, read_events, recent_runs
 from kestrel.core.inspection import first_difference, overview
 from kestrel.core.types import Event, EventType, JSONObject, JSONValue
 
 SHORT_CHARS = 160
+
+
+def show_run(
+    directory: Path,
+    run: str,
+    *,
+    full: bool = False,
+    prompt: int | None = None,
+    compare: str | None = None,
+    as_json: bool = False,
+) -> bool:
+    """Render a saved run for either CLI entry point. Return whether the request succeeded."""
+    path = find_run(directory, run)
+    if path is None:
+        err_console.print(f"No single run matches {run!r}.", markup=False)
+        print_run_list(directory, err_console)
+        return False
+    try:
+        if as_json:
+            print(json.dumps(inspection(path, compare), ensure_ascii=False))
+        elif compare is not None:
+            print_comparison(inspection(path, compare), console)
+        elif prompt is not None:
+            if not print_prompt(path, prompt, console):
+                raise LookupError(f"Step {prompt} has no logged prompt in run {path.stem}.")
+        else:
+            print_trace(path, console, full=full)
+    except LookupError as exc:
+        err_console.print(str(exc), markup=False)
+        return False
+    except (OSError, ValueError):
+        err_console.print("Could not read the run log. It may be empty or damaged.")
+        return False
+    return True
 
 
 def print_trace(path: Path, out: Console, *, full: bool = False) -> None:
@@ -104,6 +138,16 @@ def summary(events: list[Event]) -> list[str]:
         f"{len(by_type.get(EventType.nudge, []))} nudges",
     ]
     lines.append("steps      " + ", ".join(counts))
+    if progress := by_type.get(EventType.progress):
+        risks = sum(_int(event.data.get("destructive_edits")) for event in progress)
+        reused = sum(event.data.get("read_reused") is True for event in progress)
+        latest = progress[-1].data
+        revision = latest.get("revision")
+        verified = revision is not None and revision == latest.get("verified_revision")
+        status = "check passed" if verified else "unverified"
+        lines.append(
+            f"workspace  revision {revision} ({status}) · risks {risks} · cached reads {reused}"
+        )
     split = end.get("by_model")
     if isinstance(split, dict) and len(split) > 1:
         ups = len(by_type.get(EventType.step_up, []))

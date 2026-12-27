@@ -8,7 +8,6 @@ from rich.table import Table
 
 from kestrel.core.types import BadBackendResponseError, Message, ModelResponse, Provider, Usage
 from kestrel.providers.discovery import BackendReport, Status
-from kestrel.providers.factory import open_provider as open_provider
 from kestrel.providers.profiles import Profile
 
 console = Console()
@@ -86,7 +85,7 @@ def window_fix(kind: str, window: int) -> str:
 
 
 def describe_profile(profile: Profile, wanted_window: int) -> list[str]:
-    """`/profile` lines: what the backend said about the model, in plain words."""
+    """`/model info` lines: what the backend said about the model, in plain words."""
 
     def known(value: bool | None, yes: str, no: str) -> str:
         return "unknown" if value is None else yes if value else no
@@ -111,7 +110,7 @@ def describe_profile(profile: Profile, wanted_window: int) -> list[str]:
     return [
         f"{profile.model} on {profile.kind} ({profile.backend})",
         f"  tools        {known(profile.native_tools, 'yes', 'no, so no agent with tools')}",
-        f"  thinking     {known(profile.thinking, 'can think (/think on to allow)', 'no')}",
+        f"  thinking     {known(profile.thinking, 'can think (/model think on to allow)', 'no')}",
         f"  window       {window}",
         *fix,
         f"  model max    {profile.max_window or 'unknown'}",

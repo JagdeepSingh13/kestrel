@@ -16,7 +16,7 @@ class SandboxError(RuntimeError):
 async def run(payload: str, *, worker_name: str = "worker.txt", image: str = IMAGE) -> str:
     """Bound Docker output, lifetime and resources even on cancellation."""
     name = "kestrel-" + uuid.uuid4().hex
-    worker = files(__package__).joinpath(worker_name).read_text("utf8")
+    worker = files(__package__).joinpath("workers", worker_name).read_text("utf8")
     try:
         proc = await asyncio.create_subprocess_exec(
             "docker",

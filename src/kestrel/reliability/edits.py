@@ -153,8 +153,7 @@ class FileEvidence:
                     lines = data.decode().splitlines()
                     if len(lines) > 1000 or b"\x00" in data:
                         continue
-                    # A second overwrite must be compared to the first, even without
-                    # another read. Keep the new base private until an approved read.
+                    # Keep a private diff base for consecutive writes.
                     self.reads[name] = Read(None, *current, "", lines)
                 except (OSError, UnicodeError):
                     continue

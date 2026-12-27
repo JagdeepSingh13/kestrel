@@ -1,14 +1,4 @@
-"""Tools as plain Python functions (spec section 8).
-
-    @tool(permission="confirm", side_effects=True)
-    def write_file(ctx: ToolContext, path: Annotated[str, Field(description="...")]) -> str:
-        '''Write text to a file inside the workspace.'''
-
-`@tool` builds the `ToolSpec` the model sees from the function's name, docstring and type
-hints. `ToolRegistry` is a `Toolbox`: it checks the model's arguments against those type
-hints, runs the function with a time limit and an output size cap, and turns every
-failure into an `ERROR: ...` result instead of an exception (CLAUDE.md rule 8).
-"""
+"""Build model-facing tool schemas and validate calls before execution."""
 
 import asyncio
 import inspect

@@ -1,16 +1,4 @@
-"""The shell's model ladder (M4.5): local models, then optionally an OpenRouter model.
-
-The loop asks it which model to use each step (`core.types.Ladder`). Rungs above the
-first are opened only when a run first steps up to them:
-- a local rung is probed then (that also loads the model); a model without tool calls
-  is skipped;
-- an OpenRouter rung needs cloud allowed (`/cloud on`, or `allow_cloud: true` on the
-  agent), an API key in the environment, and your yes before each step is sent. It
-  then sees only the system prompt, the task, the failing step and the handoff note,
-  with secrets removed (`CloudView`), never the older conversation.
-After one good step on a higher rung the run steps back down; after 2 step-ups it stays
-up. A "no" to a cloud step stops the run.
-"""
+"""Choose the next model for a stalled run, respecting cloud consent."""
 
 import contextlib
 import json
@@ -124,7 +112,7 @@ class ModelLadder:
         emit: Callable[[str, JSONObject], None] | None = None,
     ) -> None:
         """`base` is the open first rung; `uppers` the rungs above it. `start` > 0 begins
-        that many rungs up (`/up`)."""
+        that many rungs up (`/model up`)."""
         self.specs: list[RungSpec | None] = [None, *uppers]
         self.rungs: list[Rung | None] = [base, *([None] * len(uppers))]
         self.stack = stack
@@ -149,16 +137,16 @@ class ModelLadder:
         self.started = False
 
     async def begin(self) -> None:
-        """Move to the starting rung (after `/up`), opening it."""
+        """Move to the starting rung (after `/model up`), opening it."""
         self.beginning = True
         for _ in range(self.start):
-            rung = await self.step_up("asked", "/up or /retry up")
+            rung = await self.step_up("asked", "/model up or /retry up")
             if rung is None:
                 self.warn(f"staying on {self.current().name} for this message")
                 break
         self.beginning = False
         self.start = self.at
-        self.ups = 0  # /up is your choice, not a step-up the cap should count
+        self.ups = 0  # /model up is your choice, not a step-up the cap should count
 
     def current(self) -> Rung:
         """The rung in use."""
@@ -208,7 +196,7 @@ class ModelLadder:
         ]
         if info and not info.free:
             privacy.append("Token estimate: " + info.estimate() + " · actual cost varies.")
-        if self.beginning:  # you asked for it (/up, /retry up): nothing is stuck
+        if self.beginning:  # you asked for it (/model up, /retry up): nothing is stuck
             question = f"Send your message to {spec.model} on {spec.provider} ({price})?"
             lines = [
                 "sent: the instructions, your message (and the answer you rejected, after",
@@ -257,7 +245,7 @@ class ModelLadder:
         """Checks and opens a cloud rung; nothing is sent to the model here."""
         if not self.allow_cloud:
             self.warn(
-                f"{spec.label} is a cloud model and cloud is off (/cloud on to allow it); skipped"
+                f"{spec.label} skipped because cloud is off. Use /model cloud on to allow it."
             )
             return None
         if spec.config.api_key(self.env) is None:
@@ -316,7 +304,7 @@ class CloudView:
             (i for i, m in enumerate(kept) if _is_handoff(m)),
             default=None,
         )
-        if handoff is None:  # /up straight to the cloud: just this message and what follows
+        if handoff is None:  # /model up straight to the cloud: just this message and what follows
             task = max((i for i, m in enumerate(kept) if _is_task(m)), default=None)
             system = [m for m in kept if m.role is Role.system]
             kept = system + (kept[task:] if task is not None else [])

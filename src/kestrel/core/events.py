@@ -1,9 +1,4 @@
-"""Event bus and JSONL run log (spec section 11, gaps 11 and 13).
-
-Everything that happens in a run is emitted on the bus. Subscribers (the CLI, the log
-writer, tests) each get every event. The log writer redacts each event, writes it as
-one JSON line and flushes at once, so a crash keeps everything up to that moment.
-"""
+"""Publish run events and record them as JSON Lines."""
 
 import json
 import secrets

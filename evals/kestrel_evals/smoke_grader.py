@@ -35,7 +35,9 @@ def smoke() -> list[Task]:
     """Load the packaged fixtures without consulting the working directory."""
     return [
         Task.model_validate(row)
-        for row in yaml.safe_load(files(__package__).joinpath("smoke.yaml").read_text("utf8"))
+        for row in yaml.safe_load(
+            files(__package__).joinpath("tasks", "smoke.yaml").read_text("utf8")
+        )
     ]
 
 

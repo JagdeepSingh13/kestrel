@@ -1,16 +1,4 @@
-"""Model profiles (spec 4.3, M4 piece 4): what one model on one backend can do.
-
-Read from backend metadata, so no test prompt is needed:
-- Ollama: `/api/show` (capabilities: tools, thinking; the model's own maximum context),
-  `/api/ps` (the window actually loaded, which Ollama sets to 4096 on small machines
-  unless `OLLAMA_CONTEXT_LENGTH` says otherwise), `/api/tags` (digest: a re-pulled
-  model gets a fresh profile).
-- llama.cpp: `/props` (`n_ctx`, the loaded window). Tools always work there.
-- Other backends: nothing to ask; unknown fields stay None and nothing is assumed.
-
-Profiles are cached in
-`<cache dir>/profiles.json`, keyed by backend URL, model and digest.
-"""
+"""Cache model capabilities and context limits per backend."""
 
 import contextlib
 import json
@@ -31,10 +19,12 @@ from kestrel.providers.wire import ThinkStyle
 
 type BackendKind = Literal["ollama", "llamacpp", "lmstudio", "vllm", "mlx", "other"]
 
+OLLAMA_PORT = 11434
+SHARED_PORT = 8080  # llama.cpp and mlx-lm
 PORT_KINDS: dict[int, BackendKind] = {
-    11434: "ollama",
+    OLLAMA_PORT: "ollama",
     1234: "lmstudio",
-    8080: "llamacpp",
+    SHARED_PORT: "llamacpp",
     8000: "vllm",
 }
 THINK_STYLES: dict[BackendKind, ThinkStyle] = {

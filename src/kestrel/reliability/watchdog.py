@@ -1,19 +1,4 @@
-"""Watchdog (spec 5.3, M4 piece 3): notice when a run goes in circles.
-
-The loop reports every tool call with its result, and the backend's prompt token count.
-The watchdog answers with signals:
-- `warn`: the model gets a short note after the tool result, once per signal, and a
-  `loop_warning` event is logged;
-- `stuck`: the run cannot make progress. M4 stops it (`stopped_reason=loop`); M4.5 steps
-  up to a bigger model instead, through the run's model ladder.
-
-Signals: `repeat` (same call and observation in a row), `oscillation` (A, B, A, B),
-`stall` (the same call keeps giving the same result), `tool_errors` (failures in a
-row), `context_overflow` (even after trimming, the prompt does not fit the window;
-Ollama would silently drop its start). `repairs_exhausted` comes from the loop.
-After the ladder steps up, the loop calls `reset()` so the next model starts
-with a clean slate.
-"""
+"""Detect repeated actions, tool failures and context overflow. Reset after a model switch."""
 
 import hashlib
 import json
@@ -73,8 +58,7 @@ class Watchdog:
         observation = (key, f"{result.is_error}:{digest}")
         self._repeats = self._repeats + 1 if observation == self._last else 1
         self._last = observation
-        # Nothing new: this exact call already gave this exact result. Different files
-        # with equal content, or the same file after a write, are progress.
+        # A repeat requires both the same call and the same result.
         self._stall = self._stall + 1 if observation in self._seen else 0
         self._seen.add(observation)
         self._errors = self._errors + 1 if result.is_error and not check else 0

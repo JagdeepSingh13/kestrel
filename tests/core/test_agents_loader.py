@@ -57,13 +57,13 @@ def test_loosening_needs_trust_but_tightening_does_not() -> None:
     assert parse_agent(tight, "x.yaml").permissions == {"read_file": "deny"}
 
 
-def test_builtin_and_project_agents_are_found(tmp_path: Path) -> None:
+def test_builtin_and_project_agents_are_found(tmp_path: Path, counter_project: Path) -> None:
     env = {"KESTREL_CONFIG": str(tmp_path / "config.toml")}
     assert load_agent("default", env).tools[0] == "list_dir"
-    assert load_agent("counter", env).name == "counter"  # agents/counter.yaml in the repo
+    assert load_agent("counter", env).name == "counter"
     found = list_agents(env)
     assert found["default"] == "built-in"
-    assert Path(found["counter"]).parts[-2:] == ("agents", "counter.yaml")
+    assert Path(found["counter"]) == counter_project / "agents/counter.yaml"
     with pytest.raises(
         AgentError, match=r"No agent named 'ghost'\. Known agents: coder, counter, default"
     ):

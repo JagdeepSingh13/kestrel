@@ -1,13 +1,4 @@
-"""User configuration: `config.toml` plus environment overrides.
-
-Location (spec section 12, gap 4):
-1. `$KESTREL_CONFIG` if set.
-2. Windows: `%APPDATA%\\kestrel\\config.toml`.
-3. Otherwise `$XDG_CONFIG_HOME/kestrel/config.toml`, default `~/.config/kestrel/config.toml`.
-
-A missing file is fine: the built-in backend list is used. API keys are never stored in
-the file; a provider names the environment variable that holds its key (`api_key_env`).
-"""
+"""Load Kestrel configuration and apply environment overrides."""
 
 import os
 import re

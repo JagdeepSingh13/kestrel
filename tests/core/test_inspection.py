@@ -7,7 +7,7 @@ import pytest
 from kestrel.core.events import SIDE_FILE_BYTES, EventBus, JsonlWriter, load_value, read_events
 from kestrel.core.inspection import first_difference, overview
 from kestrel.core.types import EventType
-from kestrel.providers.fake import FakeProvider
+from tests.providers.fake import FakeProvider
 
 
 def record(path: Path, text: str, call_id: str) -> None:

@@ -1,17 +1,4 @@
-"""`research`: answer a question from the web, with sources (M4.1).
-
-The small model only writes the question. Kestrel then runs a fixed pipeline:
-1. search DuckDuckGo (one query), or use the links the user pasted, if the question
-   names one;
-2. fetch the top pages through the guarded fetch (public addresses only, size and time
-   caps); a page that fails is skipped, its search snippet still counts;
-3. one more call to the same model summarizes the pages, which it sees as untrusted
-   data, citing them as [1], [2];
-4. Kestrel adds the list of sources itself, from the real links (small models garble
-   URLs).
-It never opens a link the model made up, and every search, fetch and the summary prompt
-are logged as `web` events.
-"""
+"""Search the web and summarize retrieved pages with sources."""
 
 import asyncio
 import re

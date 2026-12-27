@@ -1,11 +1,4 @@
-"""CliFrontend: shows a run in the terminal (implements `core.types.Frontend`).
-
-Each tool call is one line `⏺ tool(arg)` with a short result under `⎿`. In the shell
-(`box` set) the spinner, the permission menu and questions go through the bottom input
-box, and the answer is printed as markdown once complete. Without it (`kestrel run`) the
-output is plain: the answer streams as text, questions are typed answers. The answer goes
-to stdout, everything else to stderr, so `kestrel run ... > file` captures just the answer.
-"""
+"""Render agent events and collect permission decisions in the terminal."""
 
 import json
 import time
@@ -23,7 +16,7 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from kestrel.cli.output import console, err_console
+from kestrel.cli.ui.output import console, err_console
 from kestrel.core.types import (
     ConfirmAnswer,
     Event,
@@ -40,7 +33,7 @@ ARG_CHARS = 60
 
 
 class BottomBox(Protocol):
-    """The shell's input box that stays at the bottom while a turn runs (`cli.tui`).
+    """The shell's input box that stays at the bottom while a turn runs (`cli.ui.tui`).
     When there is one, the spinner, menus and questions go through it."""
 
     def set_partial(self, text: str) -> None:
@@ -191,8 +184,7 @@ class CliFrontend:
                 err_console.print(f"[red]⏺ Error:[/red] {escape(message)}")
                 if "valid model" in message or "model not found" in message.lower():
                     err_console.print(
-                        "[dim]  The backend does not know that model: check /provider "
-                        "(which backend) and /model (which models it has).[/dim]"
+                        "[dim]  Unknown model. Use /model to see available models.[/dim]"
                     )
             case EventType.run_end:
                 self.stop()

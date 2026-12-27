@@ -13,10 +13,10 @@ from kestrel.agents.schema import AgentConfig
 from kestrel.cli import agent_run
 from kestrel.core.config import ProviderConfig
 from kestrel.core.types import Message, Provider, Role
-from kestrel.providers.fake import FakeProvider
 from kestrel.providers.profiles import Profile, ProfileCache, backend_kind, probe
 from kestrel.providers.wire import to_request_body
 from kestrel.safety.paths import Workspace
+from tests.providers.fake import FakeProvider
 
 OLLAMA = "http://localhost:11434/v1"
 

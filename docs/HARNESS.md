@@ -23,7 +23,7 @@ Follow the task from [runtime setup](../src/kestrel/runtime.py) into
 [run_agent](../src/kestrel/core/loop.py). Each turn builds a bounded prompt,
 receives one model response and repairs malformed actions. A token limit can
 stop the run before a retry or command. The permission gate runs before Bash.
-The model receives untrusted output while the [terminal](../src/kestrel/cli/frontend.py)
+The model receives untrusted output while the [terminal](../src/kestrel/cli/ui/frontend.py)
 renders a short preview from events. The renderer has no authority to run commands.
 
 ## When should a bigger model take over?

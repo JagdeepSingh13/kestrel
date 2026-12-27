@@ -8,13 +8,13 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from kestrel.cli import agent_run, output
+from kestrel.cli import agent_run
 from kestrel.cli import app as cli
 from kestrel.core.config import KestrelConfig, ProviderConfig
 from kestrel.core.events import read_events
 from kestrel.core.types import EventType, Provider
-from kestrel.providers.fake import FakeProvider
 from kestrel.safety.paths import Workspace
+from tests.providers.fake import FakeProvider
 
 runner = CliRunner()
 
@@ -28,7 +28,7 @@ def setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake: FakeProvider) -
     async def fake_open(name: str, cfg: ProviderConfig) -> AsyncGenerator[Provider]:
         yield fake
 
-    monkeypatch.setattr(output, "open_provider", fake_open)
+    monkeypatch.setattr(cli, "open_provider", fake_open)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
 
@@ -120,3 +120,28 @@ def test_trace_inspection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     assert "private question" in runner.invoke(cli.app, ["trace", "--prompt", "1"]).stdout
     assert runner.invoke(cli.app, ["trace", "--compare", "missing"]).exit_code == 2
     assert len(fake.calls) == 2
+
+
+def test_trace_summarizes_latest_revision_and_read_reuse() -> None:
+    from datetime import UTC, datetime
+
+    from kestrel.cli.ui.trace import summary
+    from kestrel.core.types import Event
+
+    events = [
+        Event(
+            ts=datetime.now(UTC),
+            run_id="example",
+            step=step,
+            type=EventType.progress,
+            data={
+                "revision": step,
+                "verified_revision": 1,
+                "destructive_edits": int(step == 2),
+                "read_reused": step == 1,
+            },
+        )
+        for step in (1, 2)
+    ]
+    assert "revision 1 (check passed)" in "\n".join(summary(events[:1]))
+    assert "revision 2 (unverified) · risks 1 · cached reads 1" in "\n".join(summary(events))

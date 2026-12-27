@@ -8,7 +8,6 @@ import pytest
 from typer.testing import CliRunner
 
 from kestrel.cli import app as cli
-from kestrel.cli import output
 from kestrel.core.config import ProviderConfig
 from kestrel.core.types import (
     BackendUnreachableError,
@@ -18,7 +17,7 @@ from kestrel.core.types import (
     Role,
     Usage,
 )
-from kestrel.providers.fake import FakeProvider
+from tests.providers.fake import FakeProvider
 
 runner = CliRunner()
 
@@ -37,7 +36,7 @@ def setup(
         opened.append((name, cfg))
         yield fake
 
-    monkeypatch.setattr(output, "open_provider", fake_open)
+    monkeypatch.setattr(cli, "open_provider", fake_open)
     return opened
 
 

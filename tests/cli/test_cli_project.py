@@ -8,13 +8,15 @@ import httpx
 import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
+from prompt_toolkit.output import ColorDepth
 from typer.testing import CliRunner
 
 from kestrel.cli import project
 from kestrel.cli.app import app
-from kestrel.cli.prompt import Suggestions
 from kestrel.cli.shell import Shell
-from kestrel.cli.tui import Tui
+from kestrel.cli.ui.output import console, err_console
+from kestrel.cli.ui.prompt import Suggestions
+from kestrel.cli.ui.tui import Tui
 from kestrel.core.config import BUILTIN_PROVIDERS, KestrelConfig
 from kestrel.safety.paths import PathNotAllowedError
 
@@ -40,9 +42,14 @@ def test_project_cli(
     monkeypatch.chdir(folder)
     monkeypatch.setenv("KESTREL_CONFIG", str(tmp_path / "none.toml"))
     monkeypatch.setenv("KESTREL_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(console, "no_color", True)
+    monkeypatch.setattr(err_console, "no_color", True)
     opened: list[Shell] = []
 
     def capture(tui: Tui) -> None:
+        assert not console.no_color and not err_console.no_color
+        assert tui.app.color_depth == ColorDepth.DEPTH_8_BIT
         opened.append(tui.shell)
 
     with (
@@ -54,6 +61,7 @@ def test_project_cli(
         terminal.stdout.isatty.return_value = True
         result = CliRunner().invoke(app, args)
     assert result.exit_code == 0, result.output
+    assert console.no_color and err_console.no_color
     (shell,) = opened
     assert shell.session.agent.name == agent
     assert shell.session.model == model

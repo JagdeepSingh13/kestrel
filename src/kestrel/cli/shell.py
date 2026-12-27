@@ -1,9 +1,4 @@
-"""Interactive shell: `kestrel` (no arguments) or `kestrel chat`.
-
-Every message is one agent turn: the current agent gets the conversation so far plus its
-tools, and decides itself whether to use them. Lines starting with `/` are commands (see
-`commands.py`). Each turn runs in its own `asyncio.run`, so stopping one keeps the shell open.
-"""
+"""Manage interactive chat sessions and shell commands."""
 
 import asyncio
 import contextlib
@@ -19,12 +14,12 @@ from rich.text import Text
 from kestrel.__about__ import __version__
 from kestrel.agents.schema import AgentConfig
 from kestrel.cli.agent_run import start_run
-from kestrel.cli.frontend import BottomBox
-from kestrel.cli.output import err_console
-from kestrel.core.config import ConfigError, KestrelConfig, ProviderConfig, default_data_dir
+from kestrel.cli.ui.frontend import BottomBox
+from kestrel.cli.ui.output import err_console
+from kestrel.core.config import ConfigError, KestrelConfig, default_data_dir
 from kestrel.core.context import NOTE_PREFIX, ContextManager
 from kestrel.core.types import Message, Provider, ProviderError, Role, StopReason
-from kestrel.ladder import ladder_home, parse_rung
+from kestrel.ladder import OpenProvider, ladder_home, parse_rung
 from kestrel.memory.sessions import SessionInfo, SessionStore, new_session_id, sessions_db
 from kestrel.providers.openrouter import RemoteModel
 from kestrel.safety.paths import PathNotAllowedError, Workspace
@@ -34,8 +29,6 @@ from kestrel.tools.registry import FileStamp
 
 type ReadLine = Callable[[str], str]
 """Show a prompt, return the typed line. Raises EOFError (Ctrl-D) or KeyboardInterrupt."""
-type OpenProvider = Callable[[str, ProviderConfig], AbstractAsyncContextManager[Provider]]
-"""Opens a provider by name and config; `cli.output.open_provider` in real use."""
 
 
 @dataclass
@@ -45,20 +38,20 @@ class Session:
     provider: str
     model: str | None
     agent: AgentConfig = field(default_factory=lambda: AgentConfig(name="default"))
-    """The agent every message goes to (`/agent NAME` switches)."""
+    """The active chat or coding agent."""
     show_thinking: bool = False
-    """Print the model's thinking, dimmed (`/think show|hide`)."""
+    """Print the model's thinking, dimmed (`/model think show|hide`)."""
     think: bool = False
-    """Let the model think before answering (`/think on|off`). Off by default: on a
+    """Let the model think before answering (`/model think on|off`). Off by default: on a
     laptop, thinking can take a minute per step (owner decision, M4)."""
     conversation: ContextManager = field(default_factory=lambda: ContextManager(None))
     """Every turn so far, tool calls and results included. Trimmed when sent, never here."""
     ladder: list[str] = field(default_factory=list[str])
-    """Models above `model` to step up to (`/ladder`); empty: the agent file's."""
+    """Optional escalation models, otherwise inherited from the agent."""
     up: int = 0
-    """Rungs up to start the next message on (`/up`, `/retry up`)."""
+    """Rungs up to start the next message on (`/model up`, `/retry up`)."""
     cloud: bool = False
-    """`/cloud on`: cloud models may be used this session (each cloud step still asks)."""
+    """`/model cloud on`: cloud models may be used this session (each cloud step still asks)."""
     session_id: str | None = None
     """The saved session this conversation is (M5); created by its first kept turn."""
     seen_files: dict[Path, FileStamp] = field(default_factory=dict[Path, FileStamp])
@@ -92,7 +85,6 @@ class Shell:
         self.config = config
         self.session = session
         self.local_session: Session | None = None
-        self.color: bool | None = None
         self.chat_model: RemoteModel | None = None
         self.env = env
         self.model_names: list[str] = []
@@ -105,7 +97,7 @@ class Shell:
         self.workspace = workspace
         """The folder agents use now: `top`, or a folder inside it (`/workspace NAME`)."""
         self.box: BottomBox | None = None
-        """The input box fixed at the bottom of the terminal (`cli.tui`), when running."""
+        """The input box fixed at the bottom of the terminal (`cli.ui.tui`), when running."""
         self.sessions = SessionStore(sessions_db(default_data_dir(env)), Redactor(env).text)
         """Where conversations are saved after every kept turn (M5)."""
         self._mcp: McpHub | None = None
@@ -139,7 +131,7 @@ class Shell:
 
     def run(self) -> None:
         """Loop until `/exit` or Ctrl-D, reading lines with `read_line` (tests, no terminal).
-        In a terminal the shell runs inside `cli.tui` instead, which calls `handle`."""
+        In a terminal the shell runs inside `cli.ui.tui` instead, which calls `handle`."""
         read_line = self.read_line
         if read_line is None:
             raise RuntimeError("Shell.read_line must be set before run()")
@@ -169,7 +161,7 @@ class Shell:
 
     def handle(self, line: str) -> bool:
         """Run one typed line: a /command or a message to the agent. False means leave."""
-        from kestrel.cli.commands import run_command  # commands imports Shell
+        from kestrel.cli.commands.registry import run_command
 
         line = line.strip()
         if not line:
@@ -193,7 +185,7 @@ class Shell:
         # loaded one can be smaller than the agent asks for).
         window = min(wanted, session.conversation.window) if session.history else wanted
         used = session.conversation.build().est_tokens if session.history else 0
-        small = " (backend loaded it small: /profile)" if window < wanted else ""
+        small = " (backend loaded it small: /model info)" if window < wanted else ""
         inside = self.top.relative(self.workspace.root)
         folder = f" · in {inside}" if inside != "." else ""
         mode = "chat" if session.agent.name == "default" else session.agent.name
@@ -299,7 +291,7 @@ class Shell:
             mcp_hub=self.mcp if self.session.agent.mcp else None,
             box=self.box,
         )
-        self.session.up = 0  # /up is for one message
+        self.session.up = 0  # /model up is for one message
         kept = len(self.session.history) > before
         if kept:
             self.save_session(result.run_id if result else None)
@@ -385,7 +377,7 @@ class Shell:
             err_console.print(f"[yellow]Could not save the session:[/yellow] {escape(str(exc))}")
 
     def ladder_names(self) -> list[str]:
-        """The rungs above the current model: `/ladder`'s, else the agent file's."""
+        """Return the session or agent escalation models."""
         if self.session.ladder:
             return list(self.session.ladder)
         models = self.session.agent.model
@@ -410,7 +402,7 @@ class Shell:
         try:
             self.model_names = self.run_async(list_models())
         except ProviderError:
-            return  # the banner says "none"; /doctor explains
+            return  # the banner says "none"; kestrel doctor explains
         if self.model_names:
             self.session.model = self.model_names[0]
 

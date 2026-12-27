@@ -10,12 +10,12 @@ from pathlib import Path
 import pytest
 
 import kestrel
-from kestrel.cli.frontend import CliFrontend
+from kestrel.cli.ui.frontend import CliFrontend
 from kestrel.core.config import ProviderConfig
 from kestrel.core.events import read_events
 from kestrel.core.types import ConfirmAnswer, Event, EventType, Provider, ToolCall, ToolSpec
 from kestrel.ladder import OpenProvider
-from kestrel.providers.fake import FakeProvider
+from tests.providers.fake import FakeProvider
 
 
 def scripted(fake: FakeProvider) -> OpenProvider:

@@ -62,7 +62,6 @@ def to_request_body(
         elif think_style == "chat_template_kwargs":  # vLLM, mlx-lm: Qwen-style templates
             body["chat_template_kwargs"] = {"enable_thinking": False}
     if stream:
-        # Ask for token counts at the end of the stream (spec gap 10).
         body["stream_options"] = {"include_usage": True}
     return body
 

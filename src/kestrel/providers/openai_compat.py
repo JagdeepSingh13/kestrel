@@ -1,15 +1,13 @@
-"""HTTP client for any OpenAI-compatible backend (Ollama, LM Studio, llama.cpp, ...).
-
-Spec section 4.1. Retries only when the connection fails before the request is sent
-(backend not up yet). A reply that has started is never retried silently.
-"""
+"""Talk to OpenAI-compatible model servers over HTTP."""
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
 import httpx
 
+from kestrel.core.config import ProviderConfig
 from kestrel.core.types import (
     BackendHTTPError,
     BackendTimeoutError,
@@ -22,11 +20,11 @@ from kestrel.core.types import (
     StreamChunk,
     ToolSpec,
 )
+from kestrel.providers.profiles import DEFAULT_MAX_TOKENS, THINK_STYLES, backend_kind
 from kestrel.providers.sse import StreamAssembler
 from kestrel.providers.wire import ThinkStyle, from_response_body, to_request_body
 
-# Models can take a long time before the first token (loading into memory), so the
-# read timeout is generous; connecting should be quick on localhost.
+# Cold starts can delay the first token.
 DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=180.0, write=30.0, pool=5.0)
 DEFAULT_RETRIES = 2
 DEFAULT_BACKOFF_SECONDS = 0.5
@@ -209,3 +207,15 @@ def _decode_json(raw: bytes) -> JSONValue:
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise BadBackendResponseError(f"response is not JSON: {raw[:200]!r}") from exc
     return value
+
+
+def open_provider(name: str, config: ProviderConfig) -> OpenAICompatProvider:
+    """Build the client with the configured credentials and backend defaults."""
+    kind = backend_kind(name, config.base_url)
+    return OpenAICompatProvider(
+        config.base_url,
+        name=name,
+        api_key=config.api_key(os.environ),
+        think_style=THINK_STYLES[kind],
+        default_max_tokens=DEFAULT_MAX_TOKENS.get(kind),
+    )

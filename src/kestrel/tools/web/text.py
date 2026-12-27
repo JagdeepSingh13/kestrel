@@ -1,9 +1,4 @@
-"""Web page to plain text with the standard library (M4.1).
-
-Keeps what a reader would read: headings (as `#` lines), paragraphs, list items, table
-rows. Drops scripts, styles, menus, headers, footers, forms and the like. When the page
-marks its main content (`<article>` or `<main>`), only that is kept.
-"""
+"""Extract readable text from HTML using the standard library."""
 
 import re
 from html.parser import HTMLParser

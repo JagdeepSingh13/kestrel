@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from kestrel.agents.schema import AgentConfig
-from kestrel.cli.prompt import SlashCompleter
+from kestrel.cli.ui.prompt import SlashCompleter
 from kestrel.core.types import (
     BackendUnreachableError,
     JSONObject,
@@ -18,8 +18,8 @@ from kestrel.core.types import (
     ToolCall,
     ToolSpec,
 )
-from kestrel.providers.fake import FakeProvider
 from kestrel.safety.paths import PathNotAllowedError
+from tests.providers.fake import FakeProvider
 
 from .shell_support import Line, history_text, make_shell, sent
 
@@ -36,9 +36,9 @@ def test_conversation_is_remembered_across_turns() -> None:
 
 def test_reasoning_is_not_kept_in_history(capsys: pytest.CaptureFixture[str]) -> None:
     fake = FakeProvider([FakeProvider.text("Hi", reasoning="greeting")])
-    shell, _ = make_shell(["/think show", "hello"], fake)
+    shell, _ = make_shell(["/model think show", "hello"], fake)
     shell.run()
-    assert "greeting" in capsys.readouterr().err  # shown with /think show
+    assert "greeting" in capsys.readouterr().err  # shown with /model think show
     assert shell.session.history[-1].reasoning is None
 
 
@@ -61,20 +61,25 @@ def test_model_switch_keeps_history_and_listing_shows_models(
     assert "* m" in capsys.readouterr().err
 
 
-def test_provider_switch_uses_the_new_backend() -> None:
-    fake = FakeProvider([FakeProvider.text("a")])
-    shell, opened = make_shell(["/provider lmstudio", "hi"], fake)
-    shell.run()
-    assert opened == ["lmstudio"]
-
-
-def test_unknown_command_and_provider_are_explained(capsys: pytest.CaptureFixture[str]) -> None:
-    shell, _ = make_shell(["/nope", "/provider nope"], FakeProvider())
-    shell.run()
-    err = capsys.readouterr().err
-    assert "Unknown command /nope" in err
-    assert "Known providers" in err
-    assert shell.session.provider == "ollama"
+def test_retired_commands_are_inactive(capsys: pytest.CaptureFixture[str]) -> None:
+    shell, opened = make_shell([], FakeProvider())
+    for name in [
+        "provider",
+        "agent",
+        "ladder",
+        "color",
+        "cloud",
+        "mcp",
+        "profile",
+        "up",
+        "think",
+        "report-failure",
+        "context",
+        "doctor",
+    ]:
+        assert shell.handle(f"/{name} nope")
+        assert f"Unknown command /{name}" in capsys.readouterr().err
+    assert shell.session.provider == "ollama" and not opened
 
 
 def test_backend_error_drops_the_turn_and_shell_continues() -> None:
@@ -164,6 +169,10 @@ def test_completer_suggests_commands_and_models() -> None:
 
     assert complete("/mo") == ["/model"]
     assert complete("/model q") == ["qwen3:8b"]
+    assert complete("/model th") == ["think"]
+    assert complete("/model cloud k") == ["key"]
+    assert complete("/tools mcp r") == ["restart"]
+    assert complete("/trace ex") == ["export"]
     assert complete("hello") == []
 
 
@@ -209,23 +218,27 @@ def test_run_command_is_gone_and_trace_needs_a_run(capsys: pytest.CaptureFixture
     assert "No runs yet" in err
 
 
-def test_agent_commands(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    env = {"KESTREL_DATA_DIR": str(tmp_path), "KESTREL_CONFIG": str(tmp_path / "c.toml")}
-    lines: list[Line] = [
-        "/agent",
-        "/agent counter",
-        "/tools",
-        "/workspace elsewhere",
-        "/agent nope",
-    ]
-    shell, _ = make_shell(lines, FakeProvider(), env=env)
-    shell.run()
+def test_nested_tools_and_workspace(capsys: pytest.CaptureFixture[str]) -> None:
+    shell, _ = make_shell([], FakeProvider())
+    for line in ["/code", "/tools", "/tools context", "/tools mcp", "/workspace elsewhere"]:
+        assert shell.handle(line)
     err = capsys.readouterr().err
-    assert "default" in err and "counter" in err  # /agent
-    assert shell.session.agent.name == "counter"
-    assert "write_file" in err and "overwrite: confirm" in err  # /tools
-    assert "elsewhere is not a folder in the workspace" in err  # /workspace NAME must exist
-    assert "No agent named 'nope'" in err
+    assert "run_shell" in err and "confirm" in err
+    assert "Estimated context" in err and "No MCP servers configured" in err
+    assert "elsewhere is not a folder in the workspace" in err
+
+
+def test_nested_commands_respect_remote_session_limits(capsys: pytest.CaptureFixture[str]) -> None:
+    from kestrel.providers.openrouter import RemoteModel
+
+    shell, opened = make_shell([], FakeProvider())
+    shell.chat_model = RemoteModel("a/b", 8192, True, True)
+    for line in ["/tools mcp", "/model cloud setup", "/model up", "/trace export", "/retry"]:
+        assert shell.handle(line)
+        assert "Choose a local model" in capsys.readouterr().err
+    shell.handle("/tools context")
+    assert "Estimated context" in capsys.readouterr().err
+    assert not opened
 
 
 def test_status_line_shows_model_agent_and_context_use() -> None:
@@ -252,7 +265,7 @@ def test_report_failure_saves_the_broken_step_and_trace_shows_its_prompt(
         ]
     )
     shell, _ = make_shell(
-        ["look around", "/report-failure", "/trace last --prompt 1", "/trace last --prompt 9"],
+        ["look around", "/trace export", "/trace last --prompt 1", "/trace last --prompt 9"],
         fake,
     )
     shell.session.agent = AgentConfig(name="t", tools=["list_dir"])
@@ -272,7 +285,7 @@ def test_report_failure_saves_the_broken_step_and_trace_shows_its_prompt(
 
 def test_thinking_is_off_unless_turned_on(capsys: pytest.CaptureFixture[str]) -> None:
     fake = FakeProvider([FakeProvider.text("a"), FakeProvider.text("b")])
-    shell, _ = make_shell(["one", "/think on", "two", "/think"], fake)
+    shell, _ = make_shell(["one", "/model think on", "two", "/model think"], fake)
     shell.run()
     assert [c.think for c in fake.calls] == [False, None]  # off, then left to the model
     assert "Thinking: on" in capsys.readouterr().err
@@ -325,7 +338,7 @@ def test_retry_up_needs_a_model_above(capsys: pytest.CaptureFixture[str]) -> Non
     fake = FakeProvider([FakeProvider.text("x")])
     shell, _ = make_shell(["hi", "/retry up"], fake)
     shell.run()
-    assert "No model above the current one" in capsys.readouterr().err
+    assert "No next model configured" in capsys.readouterr().err
     assert len(fake.calls) == 1
 
 
@@ -388,18 +401,28 @@ def test_workspace_name_narrows_the_agents_folder_and_resume_restores_it(
 
 
 def test_simplified_command_menu(capsys: pytest.CaptureFixture[str]) -> None:
-    from kestrel.cli.commands import command_names
+    from kestrel.cli.commands.registry import command_names
 
     names = command_names(False)
-    assert names[:3] == ["model", "chat", "code"]
+    assert names == [
+        "model",
+        "chat",
+        "code",
+        "tools",
+        "workspace",
+        "clear",
+        "resume",
+        "retry",
+        "trace",
+        "help",
+        "exit",
+    ]
     assert not set(names).intersection({"local", "agents", "home", "sessions", "quit"})
     shell, opened = make_shell([], FakeProvider())
     shell.handle("/help")
     basic = capsys.readouterr().err
-    assert "/model" in basic and "/help all" in basic and "/ladder" not in basic
-    shell.handle("/help all")
-    assert "/ladder" in capsys.readouterr().err
-    shell.handle("/cloud chat")
+    assert [line.split()[0] for line in basic.splitlines()] == ["/" + name for name in names]
+    assert "/help all" not in basic and "/ladder" not in basic
     assert shell.chat_model is None and not opened
     shell.handle("/resume list")
     assert "No saved sessions" in capsys.readouterr().err
@@ -413,3 +436,13 @@ def test_trace_compare_is_offline(capsys: pytest.CaptureFixture[str]) -> None:
     assert "No difference in compared events" in out.out
     assert "Usage: /trace" in out.err
     assert len(fake.calls) == 1
+
+
+def test_damaged_trace_keeps_shell_open(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir(exist_ok=True)
+    (runs / "broken.jsonl").write_text("invalid json")
+    shell, _ = make_shell([], FakeProvider(), env={"KESTREL_DATA_DIR": str(tmp_path)})
+    assert shell.handle("/trace broken")
+    assert "Could not read the run log" in capsys.readouterr().err
+    assert shell.handle("/help")

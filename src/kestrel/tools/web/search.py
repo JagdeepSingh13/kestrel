@@ -1,10 +1,4 @@
-"""Web search for the research tool (M4.1): DuckDuckGo's plain HTML results page.
-
-No API key, no account, no extra dependency: one POST to html.duckduckgo.com per call,
-with Kestrel's honest user agent, parsed with the standard library. DuckDuckGo may answer
-automated requests with a rate-limit page or a puzzle instead of results; that becomes a
-clear error, never a retry loop. (A self-hosted SearXNG backend is planned for later.)
-"""
+"""Find candidate pages through DuckDuckGo."""
 
 import re
 from dataclasses import dataclass

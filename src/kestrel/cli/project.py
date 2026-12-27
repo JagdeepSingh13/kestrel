@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 import typer
 
-from kestrel.cli.output import err_console
+from kestrel.cli.ui.output import err_console
 from kestrel.core.config import BUILTIN_PROVIDERS, KestrelConfig, ProviderConfig
 from kestrel.safety.paths import Workspace
 

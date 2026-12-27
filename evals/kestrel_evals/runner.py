@@ -21,7 +21,7 @@ from kestrel.agents.schema import AgentConfig, Limits
 from kestrel.core.config import BUILTIN_PROVIDERS, ProviderConfig, default_data_dir
 from kestrel.core.events import new_run_id, read_events, runs_dir
 from kestrel.core.types import Event, EventType, ProviderError, StopReason
-from kestrel.providers.factory import open_provider
+from kestrel.providers.openai_compat import open_provider
 from kestrel.providers.profiles import Profile, ProfileCache, probe
 from kestrel.reliability.progress import Progress
 from kestrel.runtime import execute
@@ -30,8 +30,8 @@ from kestrel.tools.registry import OutsideError, Tool, ToolContext, ToolRegistry
 
 from . import sandbox, shell_eval
 from .baselines import baseline
-from .grading import Task, check, smoke
 from .repositories import Repo, grade, repositories
+from .smoke_grader import Task, check, smoke
 
 type Variant = Literal["raw", "basic", "kestrel", "bash", "hybrid", "coder"]
 VARIANTS: tuple[Variant, ...] = ("kestrel",)
@@ -410,7 +410,12 @@ async def evaluate(
         report.suite_hash = hashlib.sha256(
             b"".join(
                 files(__package__).joinpath(name).read_bytes()
-                for name in ("repos.yaml", "worker.txt", "repositories.py", "sandbox.py")
+                for name in (
+                    "tasks/repos.yaml",
+                    "workers/worker.txt",
+                    "repositories.py",
+                    "sandbox.py",
+                )
             )
         ).hexdigest()
     path = default_data_dir(os.environ) / "evals" / f"{new_run_id()}.json"
@@ -442,8 +447,8 @@ def _report(profile: Profile, variants: tuple[Variant, ...]) -> Report:
         [
             *package.rglob("*.py"),
             *suite.glob("*.py"),
-            suite / "worker.txt",
-            suite / "bash_worker.txt",
+            suite / "workers" / "worker.txt",
+            suite / "workers" / "bash_worker.txt",
             package / "agents/builtin/coder.yaml",
         ]
     ):
@@ -462,5 +467,5 @@ def _report(profile: Profile, variants: tuple[Variant, ...]) -> Report:
         revision=revision(),
         variants=variants,
         source_hash=digest.hexdigest(),
-        suite_hash=hashlib.sha256(Path(__file__).with_name("smoke.yaml").read_bytes()).hexdigest(),
+        suite_hash=hashlib.sha256((suite / "tasks" / "smoke.yaml").read_bytes()).hexdigest(),
     )

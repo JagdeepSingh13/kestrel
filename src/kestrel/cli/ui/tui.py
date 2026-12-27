@@ -1,15 +1,4 @@
-"""The shell in a terminal: one input box fixed at the bottom for the whole session.
-
-Two threads:
-- the main thread runs a prompt_toolkit app: the box, the status line under it, a spinner
-  line above it while a turn runs, and the permission menu when a tool asks;
-- a worker thread takes typed lines from a queue and runs them with `Shell.handle`
-  (commands and agent turns, each in its own `asyncio.run`).
-
-All printing goes through prompt_toolkit's `patch_stdout`, which draws it above the app,
-so the box never moves away from the bottom. You can type the next message while a turn
-runs; it waits in the queue. Esc stops the running turn.
-"""
+"""Keep the input box visible while agent output streams above it."""
 
 import asyncio
 import concurrent.futures
@@ -34,9 +23,9 @@ from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.patch_stdout import patch_stdout
 from rich.markup import escape
 
-from kestrel.cli.output import err_console
-from kestrel.cli.prompt import MAX_SUGGESTIONS, POINTER, STYLE, InputHistory, Suggestions
 from kestrel.cli.shell import Shell
+from kestrel.cli.ui.output import err_console
+from kestrel.cli.ui.prompt import MAX_SUGGESTIONS, POINTER, STYLE, InputHistory, Suggestions
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 QUIT_SECONDS = 2.0
@@ -207,7 +196,7 @@ class Tui:
         if "sk-or-" in text:
             buffer.reset()
             err_console.print(
-                "Key-like input discarded. Use /cloud key and wait for the hidden prompt."
+                "Key-like input discarded. Use /model cloud key and wait for the hidden prompt."
             )
             return False
         if text == "/exit" and self.state.busy:
@@ -300,7 +289,7 @@ class Tui:
                 b.start_completion(select_first=False)
                 return
             if (
-                b.text in ("/", "/code ", "/workspace ", "/agent ")
+                b.text in ("/", "/code ", "/workspace ")
                 and b.complete_state
                 and b.complete_state.completions
             ):
@@ -365,13 +354,8 @@ class Tui:
             ]
         )
 
-        def color_depth() -> ColorDepth | None:
-            if self.shell.color is None:
-                return None
-            return ColorDepth.DEPTH_8_BIT if self.shell.color else ColorDepth.DEPTH_1_BIT
-
         app: Application[None] = Application(
-            color_depth=color_depth,
+            color_depth=ColorDepth.DEPTH_8_BIT,
             layout=Layout(layout, focused_element=input_line),
             key_bindings=keys,
             style=STYLE,

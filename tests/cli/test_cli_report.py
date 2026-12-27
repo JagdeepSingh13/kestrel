@@ -1,4 +1,4 @@
-"""Seam: turning a run's step into a failure case (`/report-failure`, `kestrel report-failure`)."""
+"""Seam: turning a run's step into a failure case (`/trace export`, `kestrel report-failure`)."""
 
 import json
 from datetime import UTC, datetime
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from kestrel.cli.report import ReportError, build_case, pick_step
+from kestrel.cli.commands.report import ReportError, build_case, pick_step
 from kestrel.core.events import EventBus, JsonlWriter, read_events
 from kestrel.core.types import EventType, JSONObject, JSONValue
 from kestrel.safety.redact import Redactor

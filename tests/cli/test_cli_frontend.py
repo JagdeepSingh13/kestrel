@@ -6,8 +6,8 @@ from typing import cast
 
 import pytest
 
-from kestrel.cli import frontend
-from kestrel.cli.frontend import BottomBox, CliFrontend
+from kestrel.cli.ui import frontend
+from kestrel.cli.ui.frontend import BottomBox, CliFrontend
 from kestrel.core.types import Event, EventType, JSONValue, ToolCall, ToolSpec
 
 

@@ -1,9 +1,4 @@
-"""Find and load agent files, with line numbers in every error (spec section 10).
-
-Search order for a name: `<project>/agents/`, `~/.config/kestrel/agents/`, built-ins.
-Loosening a tool's default permission (e.g. `run_shell: allow`) is refused unless the
-user starts the run with --trust-agent (gap 7), whichever folder the file came from.
-"""
+"""Load agent definitions and report validation errors with line numbers."""
 
 from collections.abc import Mapping
 from importlib import resources

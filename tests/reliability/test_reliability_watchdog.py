@@ -15,9 +15,9 @@ from kestrel.core.types import (
     ToolResult,
     Usage,
 )
-from kestrel.providers.fake import FakeProvider
 from kestrel.reliability.watchdog import Watchdog, WatchLimits
 from kestrel.tools.demo import DemoToolbox
+from tests.providers.fake import FakeProvider
 
 
 def step(dog: Watchdog, name: str, result: str, *, error: bool = False, **args: int) -> list[str]:

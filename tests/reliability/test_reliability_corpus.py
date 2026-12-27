@@ -2,7 +2,7 @@
 
 Each case in tests/fixtures/bad_outputs/ holds the tools, the model's reply as received,
 and what a correct reading is: the calls to run (and which repairs got there), a final
-answer, or a rejection with a note for the model. New cases come from /report-failure.
+answer, or a rejection with a note for the model. New cases come from /trace export.
 """
 
 import json

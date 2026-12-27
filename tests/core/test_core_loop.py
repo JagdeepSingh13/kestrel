@@ -26,8 +26,8 @@ from kestrel.core.types import (
     ToolSpec,
     Usage,
 )
-from kestrel.providers.fake import FakeProvider
 from kestrel.tools.demo import DemoToolbox
+from tests.providers.fake import FakeProvider
 
 TASK = "What is 17 + 25? Then echo the answer."
 text = FakeProvider.text

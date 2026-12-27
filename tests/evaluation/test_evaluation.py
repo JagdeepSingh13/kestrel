@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 
 from kestrel.core.config import ProviderConfig
-from kestrel.providers.fake import FakeProvider
 from kestrel.providers.profiles import Profile
 from kestrel_evals import runner
-from kestrel_evals.grading import Task, check, smoke
+from kestrel_evals.smoke_grader import Task, check, smoke
+from tests.providers.fake import FakeProvider
 
 FIXES = {
     "pagination": "(items + size - 1) // size",

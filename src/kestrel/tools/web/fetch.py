@@ -1,15 +1,4 @@
-"""A guarded HTTP GET (M4.1): only public web pages, with size and time limits.
-
-What it refuses, so a model (or a page it read) cannot use it to reach your machine or
-your network:
-- anything but http(s) on ports 80 and 443;
-- a host whose address is not public (loopback, private ranges, link-local, ...): DNS is
-  resolved first, every address must be public, and the connection then goes to that
-  checked address, so a DNS answer that changes mid-request cannot redirect it;
-- redirects past 5, and each redirect is checked again the same way;
-- answers that are not web pages or text (PDFs, images), and more than `max_bytes`.
-No cookies and no proxy settings from the environment are used.
-"""
+"""Fetch public web pages with redirect, size and time limits."""
 
 import asyncio
 import ipaddress

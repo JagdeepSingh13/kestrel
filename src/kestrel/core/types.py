@@ -1,8 +1,4 @@
-"""Provider-neutral types shared by every layer.
-
-Providers convert backend wire formats into these types; nothing above
-`kestrel.providers` ever sees raw backend JSON (CLAUDE.md rules 5 and 6).
-"""
+"""Shared contracts for providers, tools and the agent loop."""
 
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
@@ -12,8 +8,7 @@ from typing import Literal, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-# Any value that can appear in JSON. Used instead of `Any` for tool arguments and
-# JSON Schemas, so pyright still checks what we do with them (spec gap 9).
+# Keep tool arguments and schemas statically typed.
 type JSONValue = str | int | float | bool | list[JSONValue] | dict[str, JSONValue] | None
 type JSONObject = dict[str, JSONValue]
 

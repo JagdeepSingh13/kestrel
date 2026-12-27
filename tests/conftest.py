@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from kestrel.agents import loader
 from kestrel.cli import agent_run
 from kestrel.providers.profiles import Profile
 
@@ -38,3 +39,19 @@ def shell_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Run logs and the workspace go to a temp folder, never the real home."""
     monkeypatch.setenv("KESTREL_DATA_DIR", str(tmp_path))
     return tmp_path
+
+
+@pytest.fixture
+def counter_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    project = tmp_path / "project"
+    agents = project / "agents"
+    agents.mkdir(parents=True)
+    (agents / "counter.yaml").write_text(
+        "name: counter\ntools: [list_dir, read_file, write_file]\n"
+    )
+
+    def project_root(_: Path) -> Path:
+        return project
+
+    monkeypatch.setattr(loader, "find_project_root", project_root)
+    return project

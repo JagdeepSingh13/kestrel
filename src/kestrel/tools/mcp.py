@@ -1,14 +1,4 @@
-"""MCP tools (M5): tools from MCP servers you configure, offered to agents that ask.
-
-- Servers are defined only in your config (`[mcp_servers.NAME]`), never in agent files.
-- `McpHub` keeps each server running for the whole shell session in one background
-  event loop (the shell runs each turn in its own loop; an MCP connection must stay in
-  the loop that opened it). A server starts the first time an agent that uses it runs.
-- `mcp_tools` turns a server's tools into Kestrel tools named `server__tool`, with short
-  descriptions and plain schemas for small models. Output, errors included, is outside
-  data (wrapped as untrusted). Tools ask before running, except those in the server's
-  `allow` list.
-"""
+"""Expose configured MCP servers as tools. Each connection stays on its original event loop."""
 
 import asyncio
 import contextlib
@@ -106,7 +96,7 @@ class McpHub:
         wait and the call."""
         client = self._clients.get(name)
         if client is None or self._loop is None:
-            raise ToolError(f"MCP server {name} is not running; /mcp restart {name}")
+            raise ToolError(f"MCP server {name} is not running; /tools mcp restart {name}")
         future = asyncio.run_coroutine_threadsafe(
             client.call_tool(tool, arguments, read_timeout_seconds=seconds), self._loop
         )
@@ -120,7 +110,7 @@ class McpHub:
                 self._forget(name)
                 raise ToolError(
                     f"MCP server {name} stopped. It starts again with your next message "
-                    f"(or /mcp restart {name})."
+                    f"(or /tools mcp restart {name})."
                 ) from None
             raise
 

@@ -29,7 +29,7 @@ from kestrel.core.types import (
     ToolSpec,
 )
 from kestrel.ladder import Approve, CloudView, LoadProfile, ModelLadder, OpenProvider, RungSpec
-from kestrel.providers.factory import open_provider as default_provider
+from kestrel.providers.openai_compat import open_provider as default_provider
 from kestrel.providers.profiles import Profile, ProfileCache, cache_path, probe
 from kestrel.reliability.edits import FileEvidence
 from kestrel.reliability.progress import Progress, snapshot

@@ -1,7 +1,7 @@
 # Edit reliability and repeated reads
 
 **Question.** Can Kestrel identify destructive edits and avoid repeating file
-reads while keeping the same model, prompts and turn limits as [M6](README.md)?
+reads while keeping the same model, prompts and turn limits as [M6](m6.md)?
 
 The [implementation walkthrough](../../docs/HARNESS.md#edit-reliability-and-context-efficiency)
 explains how the read cache, line diffs and prompt compaction interact.
@@ -9,21 +9,21 @@ explains how the read cache, line diffs and prompt compaction interact.
 ## Reproduce
 
 ```sh
-uv run kestrel eval --report evals/results/edits.json --compare evals/results/m6.json
+uv run kestrel eval --report evals/results/runs/edits.json --compare evals/results/runs/m6.json
 uv run pytest -qs tests/core/test_core_context.py -k duplicate
 ```
 
 For a fresh run, follow the [local setup](../../docs/EVALUATION.md) and run
-`uv run kestrel eval --compare evals/results/m6.json`.
+`uv run kestrel eval --compare evals/results/runs/m6.json`.
 
 ## What happened on routing
 
-In M6, a whole-file write deleted the lookup table. In the [first pass](edits-first.json),
+In M6, a whole-file write deleted the lookup table. In the [first pass](runs/edits-first.json),
 the diff correctly flagged that edit. The model attempted to repair the file
 by writing only the table. This erased the function. Invalidating the cached
 read had also erased the diff base, so the second loss went undetected.
 
-The [revised loop](edits.json) retains the new diff base separately from
+The [revised loop](runs/edits.json) retains the new diff base separately from
 the right to reuse an old result. It caught both overwrites on turns seven
 and eight. Qwen repeated the second write and the final test failed to import
 the function. Neither pass automatically reverted the file. A warning gives

@@ -4,7 +4,7 @@ The provider layer is the only code that talks to model backends. Everything abo
 
 ## Structure
 
-![How a message reaches the model, and how /doctor finds backends](img/providers.svg)
+![How a message reaches the model, and how kestrel doctor finds backends](img/providers.svg)
 
 ## `kestrel ask "hello"` (streaming)
 

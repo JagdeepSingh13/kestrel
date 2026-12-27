@@ -109,7 +109,7 @@ def test_an_agent_uses_an_mcp_tool_through_the_shell(
     from kestrel.cli.shell import Session, Shell
     from kestrel.core.config import KestrelConfig, ProviderConfig
     from kestrel.core.types import Provider, Role
-    from kestrel.providers.fake import FakeProvider
+    from tests.providers.fake import FakeProvider
 
     monkeypatch.setenv("KESTREL_DATA_DIR", str(tmp_path))
     fake = FakeProvider(

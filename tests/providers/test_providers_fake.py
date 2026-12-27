@@ -3,7 +3,7 @@
 import pytest
 
 from kestrel.core.types import BackendUnreachableError, Message, Provider, Role
-from kestrel.providers.fake import FakeProvider
+from tests.providers.fake import FakeProvider
 
 HELLO = [Message(role=Role.user, content="hello")]
 

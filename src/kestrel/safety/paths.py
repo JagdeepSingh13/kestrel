@@ -1,13 +1,4 @@
-"""Path jail: tools may only touch files inside the workspace folder (CLAUDE.md security).
-
-Every path a model gives a tool goes through `Workspace.resolve` first. It follows `..`
-and symlinks to find where the path really points, and refuses anything that lands
-outside the workspace.
-
-Known limit: a symlink could be swapped between this check and the file being opened
-(a "time of check, time of use" race). That needs an attacker already writing inside
-the workspace while a run is going; out of scope for M3.
-"""
+"""Resolve file tool paths inside the workspace, including symlinks."""
 
 import os
 from pathlib import Path

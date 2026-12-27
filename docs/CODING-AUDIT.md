@@ -29,7 +29,7 @@ below uses saved tool arguments and the final response, without calling the mode
 | 10 | The prompt requested an answer without tools. The response included a corrected function and claimed success | The workspace still failed |
 
 I checked the full function from each edit and the final code block separately in
-temporary folders with [the restricted grader](../evals/kestrel_evals/grading.py).
+temporary folders with [the restricted grader](../evals/kestrel_evals/smoke_grader.py).
 All four edit candidates returned 65 for 31 units. **The final code block passed
 both public and hidden cases.** This is diagnostic evidence only. The failed
 workspace score stands. The prompt may have contributed, but the trace cannot

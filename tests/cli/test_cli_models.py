@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from kestrel.agents.schema import AgentConfig
-from kestrel.cli import credentials, model_commands
+from kestrel.cli.commands import credentials, models
 from kestrel.core.config import ProviderConfig
-from kestrel.providers.fake import FakeProvider
 from kestrel.providers.openrouter import RemoteModel
+from tests.providers.fake import FakeProvider
 
 from .shell_support import make_shell, sent
 
@@ -37,11 +37,11 @@ def test_saved_router_and_isolated_cloud_chat(
     listing = AsyncMock(
         return_value=[RemoteModel("test/model", 32000, True, False, 0.000001, 0.000002)]
     )
-    monkeypatch.setattr(model_commands, "openrouter_models", listing)
+    monkeypatch.setattr(models, "openrouter_models", listing)
     box = Mock(secret=AsyncMock(return_value=key), choose=AsyncMock(return_value="test/model"))
     shell, _ = make_shell([], FakeProvider())
     shell.box = box
-    shell.handle("/cloud setup")
+    shell.handle("/model cloud setup")
     assert vault == {"key": key}
     check.assert_awaited_once_with(key)
     assert credentials.preferred(shell.env) == "test/model"
@@ -75,9 +75,9 @@ def test_saved_router_and_isolated_cloud_chat(
     assert "local secret" in sent(fake, 3) and "cloud reply" not in sent(fake, 3)
     assert opened == ["ollama", "openrouter", "openrouter", "ollama", "ollama"]
     assert len(later.sessions.recent(10)) == 1
-    later.handle("/up")
+    later.handle("/model up")
     assert later.session.up == 1 and later.session.ladder == ["openrouter:test/model"]
-    later.handle("/cloud forget")
+    later.handle("/model cloud forget")
     assert not vault and not credentials.preferred(later.env)
 
 
@@ -87,7 +87,7 @@ def test_cloud_chat_cancel_keeps_local(monkeypatch: pytest.MonkeyPatch, tmp_path
     )
     shell.box = Mock(choose=AsyncMock(return_value=""))
     monkeypatch.setattr(
-        model_commands,
+        models,
         "openrouter_models",
         AsyncMock(return_value=[RemoteModel("a/b", 8192, True, True)]),
     )
@@ -101,7 +101,7 @@ def test_rejected_router_key_is_not_saved(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(credentials, "verify", AsyncMock(side_effect=RuntimeError("Rejected")))
     shell, opened = make_shell([], FakeProvider())
     shell.box = Mock(secret=AsyncMock(return_value="sk-or-fake"))
-    shell.handle("/cloud key")
+    shell.handle("/model cloud key")
     storage.assert_not_called()
     assert not opened and not shell.session.cloud
 
@@ -143,7 +143,7 @@ def test_cloud_tools_require_consent(
     choose = AsyncMock(side_effect=["tools", answer, "restore"])
     shell.box = Mock(choose=choose)
     monkeypatch.setattr(
-        model_commands,
+        models,
         "openrouter_models",
         AsyncMock(return_value=[RemoteModel("a/b", 8192, True, True)]),
     )
@@ -181,7 +181,7 @@ def test_cloud_inherits_local_tools_and_permissions(
     choose = AsyncMock(side_effect=["tools", "no", "no", "restore", "tools", "restore"])
     shell.box = Mock(choose=choose)
     monkeypatch.setattr(
-        model_commands,
+        models,
         "openrouter_models",
         AsyncMock(return_value=[RemoteModel("a/b", 8192, True, True)]),
     )
@@ -232,7 +232,7 @@ def test_shared_cloud_round_trip_and_modes(monkeypatch: pytest.MonkeyPatch, tmp_
         },
     )
     monkeypatch.setattr(
-        model_commands,
+        models,
         "openrouter_models",
         AsyncMock(return_value=[RemoteModel("a/b", 8192, True, True)]),
     )
@@ -285,7 +285,7 @@ def test_unified_model_picker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
             RemoteModel("vendor/paid", 8192, True, False),
         ]
     )
-    monkeypatch.setattr(model_commands, "openrouter_models", listing)
+    monkeypatch.setattr(models, "openrouter_models", listing)
     choose = AsyncMock(
         side_effect=[
             "openrouter:vendor/free",
@@ -325,16 +325,16 @@ def test_unified_model_picker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
 
 
 def test_cloud_setup_picks_a_free_model_and_turns_cloud_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def models(base_url: str) -> list[RemoteModel]:
+    async def list_remote_models(base_url: str) -> list[RemoteModel]:
         return [
             RemoteModel("a/small:free", 32_000, True, True),
             RemoteModel("b/big:free", 128_000, True, True),
             RemoteModel("c/paid", 200_000, True, False),
         ]
 
-    monkeypatch.setattr(model_commands, "openrouter_models", models)
+    monkeypatch.setattr(models, "openrouter_models", list_remote_models)
     env = {"KESTREL_DATA_DIR": os.environ["KESTREL_DATA_DIR"], "OPENROUTER_API_KEY": "k" * 20}
-    shell, _ = make_shell(["/cloud setup"], FakeProvider(), model="qwen3:8b", env=env)
+    shell, _ = make_shell(["/model cloud setup"], FakeProvider(), model="qwen3:8b", env=env)
     shell.run()
     assert shell.session.ladder == ["openrouter:b/big:free"] and shell.session.cloud
     assert shell.prompt().startswith("qwen3:8b ↑ big:free (cloud on)")
@@ -346,7 +346,7 @@ def test_cloud_on_does_not_let_the_whole_chat_run_on_a_cloud_backend(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     fake = FakeProvider([FakeProvider.text("x")])
-    shell, _ = make_shell(["/cloud on", "hi"], fake)
+    shell, _ = make_shell(["/model cloud on", "hi"], fake)
     shell.config.providers["remote"] = ProviderConfig(base_url="https://cloud.example/v1")
     shell.session.provider = "remote"
     shell.run()
@@ -355,16 +355,16 @@ def test_cloud_on_does_not_let_the_whole_chat_run_on_a_cloud_backend(
 
 
 def test_escape_in_the_cloud_model_menu_cancels(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def models(base_url: str) -> list[RemoteModel]:
+    async def list_remote_models(base_url: str) -> list[RemoteModel]:
         return [RemoteModel("a/m:free", 32_000, True, True)]
 
     class EscapeBox:
         async def choose(self, question: str, options: Sequence[tuple[str, str]]) -> str:
             return options[-1][0]  # what Esc picks
 
-    monkeypatch.setattr(model_commands, "openrouter_models", models)
+    monkeypatch.setattr(models, "openrouter_models", list_remote_models)
     env = {"KESTREL_DATA_DIR": os.environ["KESTREL_DATA_DIR"], "OPENROUTER_API_KEY": "k" * 20}
-    shell, _ = make_shell(["/cloud setup"], FakeProvider(), env=env)
+    shell, _ = make_shell(["/model cloud setup"], FakeProvider(), env=env)
     shell.box = EscapeBox()  # type: ignore[assignment]
     shell.run()
     assert shell.session.ladder == [] and not shell.session.cloud
@@ -376,7 +376,7 @@ def test_model_pages_allow_back_and_cancel_without_changing_session(
 ) -> None:
     catalog = [RemoteModel(f"demo/{n}", 8192, True, True) for n in range(15)]
     listing = AsyncMock(return_value=catalog)
-    monkeypatch.setattr(model_commands, "openrouter_models", listing)
+    monkeypatch.setattr(models, "openrouter_models", listing)
     choose = AsyncMock(side_effect=[">", "<", ""])
     shell, _ = make_shell([], FakeProvider(models=["m"]))
     shell.box = Mock(choose=choose)

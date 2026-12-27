@@ -1,11 +1,4 @@
-"""Context manager: builds each prompt so it fits a small context window (spec section 7).
-
-The full conversation is kept; `build()` returns a trimmed view of it. Trimming order:
-1. Empty old tool results (keep the message, so every tool call still has its answer).
-2. Drop the oldest turns.
-Never touched: the system prompt, the latest user message (the task), and the latest step.
-Tokens are estimated as characters / 3.5; real tokenizers may come in M4.
-"""
+"""Fit conversation history and tool results into the model's context window."""
 
 import json
 import math

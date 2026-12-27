@@ -10,9 +10,9 @@ from kestrel.core.config import KestrelConfig, ProviderConfig
 from kestrel.core.context import NOTE_PREFIX
 from kestrel.core.types import Message, Provider, Role, Rung, ToolCall
 from kestrel.ladder import CloudView, ModelLadder, RungSpec, parse_rung
-from kestrel.providers.fake import FakeProvider
 from kestrel.providers.profiles import Profile, ProfileCache
 from kestrel.safety.redact import Redactor
+from tests.providers.fake import FakeProvider
 
 CLOUD = ProviderConfig(base_url="https://cloud.example/v1", api_key_env="CLOUD_API_KEY")
 LOCAL = ProviderConfig(base_url="http://localhost:11434/v1")
@@ -217,7 +217,7 @@ async def test_the_question_says_stuck_only_when_something_is_stuck(tmp_path: ob
         )
         lad.approve = approve
         lad.start = 1
-        await lad.begin()  # /up
+        await lad.begin()  # /model up
         lad.after_step(ok=True)
         lad.at, lad.start = 0, 0
         await lad.step_up("repeat", "read_file called 4 times")

@@ -5,9 +5,9 @@ from pydantic import SecretStr
 from rich.markup import escape
 
 from kestrel.agents.schema import AgentConfig
-from kestrel.cli import credentials
-from kestrel.cli.output import err_console
+from kestrel.cli.commands import credentials
 from kestrel.cli.shell import Session, Shell
+from kestrel.cli.ui.output import err_console
 from kestrel.core.config import ProviderConfig
 from kestrel.core.types import ProviderError
 from kestrel.providers.openrouter import (
@@ -209,9 +209,7 @@ def cloud(shell: Shell, arg: str) -> bool:
             current = _cloud_rung(shell) or credentials.preferred(shell.env) or "none"
             state = "on" if shell.session.cloud or shell.session.agent.allow_cloud else "off"
             err_console.print(f"Cloud {state} · {escape(current)}")
-            err_console.print(
-                "/model to switch · /cloud setup · /cloud on|off · /cloud key · /cloud forget"
-            )
+            err_console.print("/model to switch · /model cloud setup|on|off|key|forget")
     except (RuntimeError, OSError, httpx.HTTPError, ValueError) as exc:
         err_console.print(
             escape(str(exc))
@@ -242,7 +240,7 @@ def _credential(shell: Shell, *, replace: bool = False) -> str:
         if key:
             return key
     if shell.box is None:
-        raise RuntimeError("Run /cloud setup in an interactive terminal.")
+        raise RuntimeError("Run /model cloud setup in an interactive terminal.")
     key = shell.run_async(shell.box.secret())
     if not key:
         raise RuntimeError("Cancelled. No credential saved.")
@@ -348,7 +346,7 @@ def _configure(
         ]
         shell.session.cloud = True
         err_console.print(
-            f"OpenRouter · {escape(chosen.id)} · {chosen.estimate()} · /up once · /model to switch"
+            f"OpenRouter · {escape(chosen.id)} · {chosen.estimate()} · /model up once"
         )
 
 

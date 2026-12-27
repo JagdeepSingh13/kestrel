@@ -1,11 +1,4 @@
-"""Saved shell conversations (M5), in one SQLite file: `<data dir>/sessions.db`.
-
-A session is one shell conversation: its messages (tool calls and results included),
-which agent, model and ladder it used, and the runs it was made of. It is saved after
-every kept turn, with secrets removed the same way as in run logs, so `/resume` can pick
-it up later. Not saved: cloud on or off, `/up`, and which files were read (after
-resuming, the model reads a file again before editing it).
-"""
+"""Persist shell conversations in SQLite."""
 
 import json
 import sqlite3

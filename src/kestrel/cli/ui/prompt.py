@@ -1,8 +1,4 @@
-"""Shared terminal input pieces (prompt_toolkit), in the Claude Code style.
-
-- `SlashCompleter`: the `/commands` (with their help) and model names offered as you type.
-- `input_history`: lines typed in the shell, saved between sessions.
-"""
+"""Shared terminal input and history controls."""
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
@@ -11,8 +7,7 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.history import FileHistory, History
 from prompt_toolkit.styles import Style
 
-from kestrel.agents.loader import list_agents
-from kestrel.cli.commands import COMMANDS, command_names
+from kestrel.cli.commands.registry import COMMANDS, SUBCOMMANDS, command_names
 from kestrel.cli.shell import Shell
 from kestrel.core.config import default_data_dir
 from kestrel.safety.paths import PathNotAllowedError
@@ -55,19 +50,32 @@ class SlashCompleter(Completer):
         text = document.text_before_cursor
         if not text.startswith("/"):
             return
-        if text.startswith("/model "):
-            typed = text[len("/model ") :]
-            for name in self._model_names():
-                if name.startswith(typed):
-                    yield Completion(name, start_position=-len(typed))
+        if " " in text:
+            path, _, typed = text[1:].rpartition(" ")
+            name, _, sub = path.partition(" ")
+            cloud = self.in_cloud()
+            if name not in command_names(cloud):
+                return
+            children = SUBCOMMANDS.get(name, {})
+            command = children.get(sub) if sub else COMMANDS[name]
+            if command is None or (cloud and command.local_only):
+                return
+            if not sub:
+                for key, item in children.items():
+                    if key.startswith(typed) and not (cloud and item.local_only):
+                        yield Completion(key, start_position=-len(typed), display_meta=item.help)
+            for option in command.options:
+                if option.startswith(typed):
+                    yield Completion(option, start_position=-len(typed))
+            if path == "model":
+                for model in self._model_names():
+                    if model.startswith(typed):
+                        yield Completion(model, start_position=-len(typed))
             return
-        if " " not in text:
-            for name in command_names(self.in_cloud()):
-                command = COMMANDS[name]
-                if name.startswith(text[1:]):
-                    yield Completion(
-                        f"/{name}", start_position=-len(text), display_meta=command.help
-                    )
+        for name in command_names(self.in_cloud()):
+            command = COMMANDS[name]
+            if name.startswith(text[1:]):
+                yield Completion(f"/{name}", start_position=-len(text), display_meta=command.help)
 
 
 type InputHistory = History
@@ -82,7 +90,7 @@ def input_history(env: Mapping[str, str]) -> InputHistory:
 
 
 class Suggestions(SlashCompleter):
-    """Complete project paths, agent names and built-in slash commands."""
+    """Complete project paths and slash commands."""
 
     def __init__(self, shell: Shell) -> None:
         self.shell = shell
@@ -96,7 +104,7 @@ class Suggestions(SlashCompleter):
     ) -> Iterable[Completion]:
         text = document.text_before_cursor
         cmd, space, word = text.partition(" ")
-        if cmd in ("/code", "/workspace") and space:
+        if cmd in ("/code", "/workspace") and space and not self.in_cloud():
             workspace = self.shell.top
             folders = True
         elif "@" in text and not text.startswith("/") and " " not in text.rsplit("@", 1)[1]:
@@ -104,10 +112,6 @@ class Suggestions(SlashCompleter):
             workspace = self.shell.workspace
             folders = False
         else:
-            if cmd == "/agent" and space:
-                for name in list_agents(self.shell.env):
-                    if name.startswith(word):
-                        yield Completion(name, start_position=-len(word))
             yield from super().get_completions(document, complete_event)
             return
         parent, _, prefix = word.rpartition("/")
