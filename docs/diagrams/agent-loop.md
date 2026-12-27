@@ -16,8 +16,8 @@ The loop uses the provider, toolbox, permissions and ladder interfaces from `cor
 4. `core.loop.run_agent` checks tool permissions and budgets and returns a `RunResult`. For example, one directory listing followed by a final answer takes two steps.
 5. The runtime closes providers and the log. Failed turns roll back conversation history and remembered reads. File changes already made remain on disk.
 
-The loop treats tools uniformly. It does not identify test commands or maintain a
-passing-test flag. Test evidence stays in tool results, including failed Bash commands.
+For coding tasks, progress tracking records the last revision that passed a
+recognized check. Another edit invalidates it. Test output stays in tool results.
 
 ## One run
 

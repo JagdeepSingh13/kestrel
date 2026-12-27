@@ -1,0 +1,137 @@
+- id: paging
+  prompt: Return one-based pages of size n. A partial last page is allowed.
+  files:
+    pages.py: |
+      def page(items, index, n):
+          start = index * n
+          return items[start:start+n]
+  regression: [[pages.page, [[], 1, 5], []]]
+  public: [[pages.page, [[1,2,3], 1, 2], [1,2]]]
+  hidden: [[pages.page, [[1,2,3], 2, 2], [3]], [pages.page, [[1], 3, 1], []]]
+
+- id: unique
+  prompt: Remove duplicate tags while keeping first occurrence order and case.
+  files:
+    tags.py: |
+      def unique(tags):
+          return sorted(set(tags))
+  regression: [[tags.unique, [[a,a]], [a]]]
+  public: [[tags.unique, [[z,a,z]], [z,a]]]
+  hidden: [[tags.unique, [[b,B,c,b]], [b,B,c]], [tags.unique, [[]], []]]
+
+- id: defaults
+  prompt: Fall back only for missing keys or null. Preserve false, zero and empty strings.
+  files:
+    config.py: |
+      def option(data, key, default):
+          return data.get(key) or default
+  regression: [[config.option, [{}, x, 7], 7]]
+  public: [[config.option, [{x: 0}, x, 7], 0]]
+  hidden: [[config.option, [{x: false}, x, true], false], [config.option, [{x: null}, x, 5], 5], [config.option, [{x: ''}, x, foo], '']]
+
+- id: intervals
+  prompt: Intervals are half-open. Touching or empty intervals never overlap.
+  files:
+    timebox.py: |
+      def overlap(a, b):
+          return a[0] <= b[1] and b[0] <= a[1]
+  regression: [[timebox.overlap, [[1,4],[2,5]], true]]
+  public: [[timebox.overlap, [[1,2],[2,4]], false]]
+  hidden: [[timebox.overlap, [[3,3],[1,5]], false], [timebox.overlap, [[2,4],[1,2]], false]]
+
+- id: csv
+  prompt: Parse one CSV record with quoted commas and escaped quotes. Return an empty list for empty input.
+  files:
+    reader.py: |
+      def fields(line):
+          return line.split(",")
+  regression: [[reader.fields, ['a,,b'], [a,'',b]]]
+  public: [[reader.fields, ['"a,b",c'], ['a,b',c]]]
+  hidden: [[reader.fields, ['"a""b"'], ['a"b']], [reader.fields, [''], []]]
+
+- id: chunks
+  prompt: Split a list into consecutive groups of size n. Keep any incomplete group. For nonpositive n return an empty list.
+  files:
+    batch.py: |
+      def chunks(items, n):
+          return [items[i:i+n] for i in range(0, len(items)-n+1, n)]
+  regression: [[batch.chunks, [[1,2], 2], [[1,2]]]]
+  public: [[batch.chunks, [[1,2,3], 2], [[1,2],[3]]]]
+  hidden: [[batch.chunks, [[1], 0], []], [batch.chunks, [[1], 3], [[1]]]]
+
+- id: ranking
+  prompt: Rank by descending score. Break ties by ascending case-sensitive name.
+  files:
+    board.py: |
+      def rank(rows):
+          return [r[0] for r in sorted(rows, key=lambda r: -r[1])]
+  regression: [[board.rank, [[[a,1],[b,2]]], [b,a]]]
+  public: [[board.rank, [[[z,1],[a,1]]], [a,z]]]
+  hidden: [[board.rank, [[[c,-2],[b,0],[A,0]]], [A,b,c]]]
+
+- id: suffix
+  prompt: Strip exactly one literal suffix when present. Empty suffix leaves input unchanged.
+  files:
+    names.py: |
+      def strip_suffix(name, suffix):
+          return name.rstrip(suffix)
+  regression: [[names.strip_suffix, [file.py, .py], file]]
+  public: [[names.strip_suffix, [happy.py, .py], happy]]
+  hidden: [[names.strip_suffix, [abcabc, abc], abc], [names.strip_suffix, [happy, ''], happy]]
+
+- id: duration
+  prompt: Format nonnegative seconds as total minutes and two-digit remaining seconds, separated by a colon.
+  files:
+    clockface.py: |
+      SEP = ":"
+
+      def display(seconds):
+          return str(seconds // 60) + SEP + str(seconds % 60)
+  regression: [[clockface.display, [75], '1:15']]
+  public: [[clockface.display, [61], '1:01']]
+  hidden: [[clockface.display, [3600], '60:00'], [clockface.display, [0], '0:00']]
+
+- id: tax
+  prompt: Add optional tax_cents=0 to total and invoice. Apply it once per order, including empty orders.
+  files:
+    pricing.py: |
+      def total(prices):
+          return sum(prices)
+    orders.py: |
+      from pricing import total
+
+      def invoice(prices):
+          return {"due": total(prices)}
+  regression: [[orders.invoice, [[1,2]], {due: 3}]]
+  public: [[orders.invoice, [[2,3], 2], {due: 7}]]
+  hidden: [[pricing.total, [[], 4], 4], [orders.invoice, [[], 5], {due: 5}]]
+
+- id: labels
+  prompt: Add optional separator=', ' to both join_names and heading. Pass the separator through and preserve the prefix.
+  files:
+    labels.py: |
+      def join_names(names):
+          return ", ".join(names)
+    report.py: |
+      from labels import join_names
+
+      def heading(names):
+          return "Team: " + join_names(names)
+  regression: [[report.heading, [[A,B]], 'Team: A, B']]
+  public: [[report.heading, [[A,B], '/'], 'Team: A/B']]
+  hidden: [[labels.join_names, [[a,b], ''], ab], [report.heading, [[], '|'], 'Team: ']]
+
+- id: stock
+  prompt: Add optional minimum=1 to available and names. Include items with quantity at least minimum, preserving order.
+  files:
+    inventory.py: |
+      def available(items):
+          return [item for item in items if item[1] > 0]
+    shop.py: |
+      from inventory import available
+
+      def names(items):
+          return [item[0] for item in available(items)]
+  regression: [[shop.names, [[[a,0],[b,1]]], [b]]]
+  public: [[shop.names, [[[x,1],[y,2]], 2], [y]]]
+  hidden: [[inventory.available, [[[a,0]], 0], [[a,0]]], [shop.names, [[[b,4],[a,3]], 3], [b,a]]]

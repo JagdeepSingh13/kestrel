@@ -113,3 +113,44 @@ def test_unread_file_removal_needs_no_content_access(tmp_path: Path) -> None:
         snapshot(tmp_path),
     )
     assert warning.removed is None and "private" not in warning.excerpt
+
+
+@pytest.mark.parametrize(
+    ("cmd", "blocked"),
+    [
+        ("echo 'def queue_for(tag):\n    return 1' > /work/teams.py", True),
+        ("printf 'hello' > './teams.py'", True),
+        ("echo 'Editing catalog.py to add include_archived=False argument.'", False),
+        ("echo 'Editing catalog.py' >> log.txt", False),
+        ("cat teams.py", False),
+        ("echo x >> teams.py", False),
+        ("echo ok > new.py", False),
+        ("echo 'bad quote > teams.py", False),
+    ],
+)
+def test_shell_guard(tmp_path: Path, cmd: str, blocked: bool) -> None:
+    (tmp_path / "teams.py").write_text("QUEUES = {}")
+    call = ToolCall(id="1", name="run_shell", arguments={"command": cmd})
+    assert bool(FileEvidence(tmp_path, "/work").shell_guard(call, snapshot(tmp_path))) == blocked
+
+
+def test_preview_requires_current_read_and_preserved_bindings(tmp_path: Path) -> None:
+    source = "LIMIT = 1\n\ndef value():\n    return LIMIT\n"
+    path = tmp_path / "sample.py"
+    path.write_text(source)
+    evidence = FileEvidence(tmp_path, "/work")
+    stamp = snapshot(tmp_path)
+    read = ToolCall(id="r", name="run_shell", arguments={"command": "cat /work/sample.py"})
+
+    def replace(text: str) -> ToolCall:
+        return ToolCall(
+            id="w", name="run_shell", arguments={"command": f"echo '{text}' > sample.py"}
+        )
+
+    good = replace(source.replace("LIMIT = 1", "LIMIT = 2"))
+    assert evidence.shell_guard(good, stamp)
+    evidence.observe(read, ToolResult(call_id="r", content=source), stamp, stamp)
+    assert not evidence.shell_guard(good, stamp)
+    assert evidence.shell_guard(replace("def value():\n    return LIMIT"), stamp)
+    path.write_text(source + "EXTRA = 1\n")
+    assert evidence.shell_guard(good, snapshot(tmp_path))

@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 import stat
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
@@ -105,8 +106,51 @@ class FileEvidence:
         except (OSError, RuntimeError, ValueError):
             return None
 
-    def has_current_read(self) -> bool:
-        return any(item.key is not None for item in self.reads.values())
+    def shell_guard(self, call: ToolCall, before: Snapshot | None) -> str:
+        """Catch simple literal mistakes. This is not a shell sandbox."""
+        cmd = call.arguments.get("command")
+        if call.name != "run_shell" or not isinstance(cmd, str):
+            return ""
+        if ">" not in cmd or not before:
+            return ""
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            parts = list(lexer)
+        except ValueError:
+            return ""
+        if len(parts) < 3 or parts[0] not in {"echo", "printf", "cat"} or parts[-2] != ">":
+            return ""
+        path = parts[-1]
+        if self.shell_root and path.startswith(self.shell_root + "/"):
+            path = path[len(self.shell_root) + 1 :]
+        target = Path(path)
+        if target.is_relative_to(self.root):
+            target = target.relative_to(self.root)
+        stamp = before.get(str(target))
+        if (
+            stamp
+            and stamp[1]
+            and target.suffix in {".py", ".js", ".ts", ".go", ".rs", ".java", ".cpp", ".c", ".sh"}
+        ):
+            # Preview a literal replacement against a previously approved complete read.
+            read = self.reads.get(str(target))
+            if (
+                read
+                and read.key
+                and read.stamp == stamp
+                and target.suffix == ".py"
+                and len(parts) == 4
+                and parts[0] == "echo"
+                and re.fullmatch(r"echo +'[^']*' *> *[\w./-]+", cmd.strip(), re.S)
+                and len(parts[1]) <= _LIMIT
+                and parts[1].count("\n") < 1000
+                and any(_DECL.match(line) for line in read.lines)
+                and not destructive_diff(str(target), read.lines, parts[1].splitlines())
+            ):
+                return ""
+            return "This would overwrite an existing source file."
+        return ""
 
     def reuse(self, call: ToolCall) -> ToolResult | None:
         name = self._path(call)

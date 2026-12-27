@@ -185,3 +185,24 @@ def test_duplicate_tool_results_keep_latest_copy_and_preserve_transcript() -> No
     assert prompt.est_tokens < original / 2
     assert len([m for m in ctx.history if m.content == body]) == 3
     print(f"Estimated prompt tokens for three reads: {original} -> {prompt.est_tokens}")
+
+
+def test_duplicate_shell_checks_keep_notes() -> None:
+    from kestrel.core.context import wrap_untrusted
+
+    ctx = ContextManager(None)
+    ctx.add(user("Fix"))
+    body = wrap_untrusted("run_shell:pytest", "traceback " * 100)
+    for i in range(2):
+        call = ToolCall(name="run_shell", id=str(i), arguments={"command": "pytest"})
+        ctx.add(Message(role=Role.assistant, tool_calls=[call]))
+        ctx.add(
+            Message(
+                role=Role.tool, name=call.name, tool_call_id=call.id, content=body + "\nkeep note"
+            )
+        )
+    prompt = ctx.build()
+    assert prompt.messages[-3].content == "[identical output shown later]\nkeep note"
+    assert body in str(prompt.messages[-1].content)
+    assert str(prompt.messages[-1].content).endswith("keep note")
+    assert prompt.est_tokens < estimate_tokens(ctx.history)

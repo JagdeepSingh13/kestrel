@@ -1,49 +1,34 @@
-# The shell-only coder
+# How the coder fixes a bug
 
-The coder has one tool: `run_shell`. The model reads code, edits files, runs tests
-and inspects diffs using Bash. It uses the same core loop as other agents.
+The [coder configuration](../../src/kestrel/agents/builtin/coder.yaml) selects
+five tools. The [runtime](../../src/kestrel/runtime.py) builds the registry
+and applies permission settings. The [loop](../../src/kestrel/core/loop.py)
+receives that registry, so it works with different agents.
 
-![The shell-only coder](img/coder.svg)
+## Follow a failing calculator test
 
-## How a fix runs
+Run the [offline example](../../tests/integration/test_runtime.py) in a checkout.
 
-1. Run `kestrel code` in the project. Bash must be on PATH.
-2. Describe the task. The model requests a command; the terminal shows it for approval.
-3. Bash starts in the project folder. Each call has a fresh environment and directory.
-4. The model reads the exit code and capped output, then requests its next command.
-5. It verifies the edit and reports the observed test results. A final answer or a
-   hard budget stops the loop. Denying a command is not a failure to work around.
-
-## Before and after
-
-Previously the coder chose among eleven tools, including repository outlines,
-structured editing, a test runner, and git wrappers. Now the same work uses commands:
-
-```text
-run_shell(command="python3 -m unittest discover -s tests")
-
-<untrusted source="run_shell:python3 -m unittest discover -s tests">
-ERROR: exit code 1
-... assertion failure ...
-</untrusted>
-
-After an edit, the same test command returns exit code 0 and the observed output.
+```sh
+uv run pytest -qs tests/integration/test_runtime.py -k repairs_and_verifies
 ```
 
-The core does not treat exit zero as proof that tests passed. Each result is logged;
-old logs retain their recorded test-status display. Shell access is not an OS sandbox.
-Every command requires approval by default; timeout and cancellation kill the process
-group, and excess output is cut. Failed commands remain untrusted tool results.
+The model replies are scripted. The file operations and tests are real.
 
-## Code walkthrough
+| Turn | Action | What Kestrel learns |
+| --- | --- | --- |
+| 1 | `run_shell` runs the unit tests | The mean is wrong |
+| 2 | `search_files` looks for `def mean` | The implementation lives in `calc/stats.py` |
+| 3 | `read_file` reads that file | The divisor is `count(values) - 1` |
+| 4 | `edit_file` replaces the divisor | The project changed and needs verification |
+| 5 | `run_shell` repeats the tests | The test process reports success |
+| 6 | The model replies | The trace records the outcome |
 
-- `agents/builtin/coder.yaml` supplies the workflow and selects only `run_shell`.
-- `tools/process.py` starts Bash without startup files, enables pipeline failure
-  reporting, removes secret-named environment variables, and manages process limits.
-- `core/loop.py` handles the model, permissions, tool result, context and budgets.
-  It has no coding-specific test-status or countdown branches.
-- `runtime.py` wires tools to the workspace. A configured `test_command` is a prompt hint.
+For new files the coder can request `write_file`. The default coder asks
+before changes and shell commands. Structured edits require a current read
+and a unique match. Bash commands start in the project folder and can reach
+outside it. Review them before approving.
 
-Custom agents must replace retired `repo_map`, `run_tests`, `git_status` and `git_diff`
-tool names and instructions with shell commands. The general agent keeps file and PDF
-tools. The evaluation-local grader remains separate from production tools.
+The [progress policy](../../src/kestrel/reliability/progress.py) tracks edits
+and recognized checks. A premature answer can trigger a bounded retry.
+The watchdog handles repeated failures and hard limits cap the run.

@@ -191,14 +191,14 @@ class ToolRegistry:
         except OutsideError as exc:
             return ToolResult(
                 call_id=call.id,
-                content=_cap(f"ERROR: {exc}", found.max_output_chars),
+                content=head_tail(f"ERROR: {exc}", found.max_output_chars),
                 is_error=True,
                 outside=True,
             )
         except Exception as exc:  # a broken tool must not take the run down
             return _error(call, f"{call.name} failed: {type(exc).__name__}: {exc}")
         text = output if isinstance(output, str) else str(output)
-        return ToolResult(call_id=call.id, content=_cap(text, found.max_output_chars))
+        return ToolResult(call_id=call.id, content=head_tail(text, found.max_output_chars))
 
 
 async def _call(fn: Callable[..., object], kwargs: dict[str, object]) -> object:
@@ -207,10 +207,6 @@ async def _call(fn: Callable[..., object], kwargs: dict[str, object]) -> object:
     # Sync tools run in a thread so the time limit can still fire. (The thread itself
     # cannot be killed; subprocess tools enforce their own timeouts.)
     return await asyncio.to_thread(fn, **kwargs)
-
-
-def _cap(text: str, limit: int) -> str:
-    return head_tail(text, limit)
 
 
 def _error(call: ToolCall, message: str) -> ToolResult:

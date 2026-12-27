@@ -150,3 +150,8 @@ async def test_timeout_kills_children_after_the_shell_exits(tmp_path: Path) -> N
     assert "time limit" in out
     await asyncio.sleep(1.2)
     assert not (tmp_path / "leak").exists()
+
+
+async def test_run_shell_does_not_inject_eval_helpers(tmp_path: Path) -> None:
+    out = await call(tmp_path, "run_shell", {"command": "declare -F apply_patch || echo absent"})
+    assert out == "exit code 0\nabsent"

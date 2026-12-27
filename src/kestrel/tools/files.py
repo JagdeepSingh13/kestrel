@@ -48,7 +48,7 @@ def read_file(
     if not file.is_file():
         raise ToolError(f"{path} is not a file{_did_you_mean(ctx, file)}")
     if file.suffix.lower() == ".pdf":
-        raise ToolError("PDF document. Use read_pdf with the same path to extract text.")
+        raise ToolError("PDF document. Use read_pdf in chat mode to extract text.")
     size = file.stat().st_size
     if size > MAX_READ_BYTES:
         raise ToolError(f"{path} is {size} bytes; files over {MAX_READ_BYTES} bytes are not read")
@@ -112,7 +112,7 @@ def _did_you_mean(ctx: ToolContext, missing: Path) -> str:
     """Files in the workspace with the same name as a path that is not there: small
     models often add or drop a folder ("src/calc/stats.py" for "calc/stats.py")."""
     if missing.is_dir():
-        return " (it is a folder: list_dir it)"
+        return " (it is a folder)"
     found: list[str] = []
     looked = 0
     for here, dirs, names in os.walk(ctx.workspace.root):
@@ -187,8 +187,7 @@ def write_file(
     existed = file.exists()
     if existed and not overwrite:
         raise ToolError(
-            f"{path} already exists. To add lines at the end use append_file; to change "
-            "part of it use edit_file; to replace all of it set overwrite=true."
+            f"{path} already exists. Use edit_file or set overwrite=true to replace it."
         )
     before = _line_count(file) if existed else 0
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -261,7 +260,7 @@ def edit_file(
     except UnicodeDecodeError:
         raise ToolError(f"{path} is not UTF-8 text, so it was not edited") from None
     if not old_text.strip():
-        raise ToolError("old_text is empty. To add at the end use append_file.")
+        raise ToolError("old_text is empty. Include the surrounding text to anchor the edit.")
     lines = _lines(old, keep_ends=True)
     # Ignore copied line numbers and trailing spaces only for a unique match.
     unnumbered = _without_numbers(old_text)

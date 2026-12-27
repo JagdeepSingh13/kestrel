@@ -15,8 +15,8 @@ A working directory alone does not isolate Bash.
 ## Read the trace
 
 1. The first test run fails. Look at the exit status and the last diagnostic.
-2. The agent reads the implementation. The mean divides by the number of values minus one.
-3. A Python command fixes the denominator. Its zero exit status only tells us that the edit ran.
+2. The agent searches for the function and reads its implementation. The mean divides by the number of values minus one.
+3. The agent uses `edit_file` to fix the denominator after an approved read. The edit still needs verification.
 4. The same test command now passes. The integration test checks both observations independently of the scripted final answer.
 
 Follow the task from [runtime setup](../src/kestrel/runtime.py) into
@@ -60,10 +60,7 @@ Run `uv run pytest -q tests/reliability/test_progress.py`. Follow the
 3. **Recover.** Failing checks get an inspection hint. They still count
    toward repeat detection. Other execution errors count toward the
    consecutive failure threshold. The stale-edit hint asks the model to
-   use the latest contents. With three turns left and no observed edit, a
-   successful observation can prompt the model to budget for an edit, a
-   check and a reply. More specific recovery hints take priority.
-   Hints never execute a command.
+   use the latest contents. Hints never execute a command.
 4. **Finish.** On an edit task, a final reply with no observed change, a
    failed check or an outstanding required check gets one reminder per
    revision and reason, up to three per model. Repeating the same gap
@@ -72,7 +69,7 @@ Run `uv run pytest -q tests/reliability/test_progress.py`. Follow the
 
 The eval harness explicitly marks repository tasks as edits. The interactive
 coder infers edit intent from the request, so unusual phrasing can escape
-the policy. Without a configured check the shell coder does not insist on
+the policy. Without a configured check the coder does not insist on
 one after every edit. The metadata scan skips common caches and gives up
 above 5,000 entries or on a filesystem error. Unknown state cannot establish
 verification. Generated files or concurrent writes can look like changes.
@@ -148,3 +145,16 @@ Compare the hidden grade, tokens and elapsed time across variants. Read the
 trace for a failed attempt. Change one policy threshold, repeat with the
 same model and budget, and check whether the fix trades fewer loops for
 premature stops. Reserve the holdout suite until the policy is fixed.
+
+## What changed after the Bash experiments
+
+The [diagnostic](../evals/results/bash-diagnostic.md) found two structured
+runs where a no-change reminder kept a successful repair alive. The loop
+retains that check. The watchdog handles repeats. There is no additional
+countdown, early stall cutoff or suppression of duplicate test commands.
+
+In coding mode, a simple shell redirection that would overwrite source can
+still be refused before execution. This check is heuristic. Permission checks
+and post-edit diff warnings remain necessary. The Bash-only comparison keeps
+its [experimental patch helper](../evals/kestrel_evals/_patch.py) inside
+the evaluator. Production edits use `edit_file`.

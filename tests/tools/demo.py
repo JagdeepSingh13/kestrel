@@ -1,7 +1,4 @@
-"""Demo tools for M2: `add` and `echo`. Enough to exercise the agent loop end to end.
-
-Real tools (files, shell, python) and the `@tool` decorator arrive in M3.
-"""
+"""Test toolbox for agent loop and provider tests."""
 
 from kestrel.core.types import JSONValue, ToolCall, ToolResult, ToolSpec
 

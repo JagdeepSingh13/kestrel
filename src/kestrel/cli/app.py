@@ -383,8 +383,14 @@ def _agent_rungs(
 def eval_coding(
     model: str = typer.Option("qwen3:8b", "--model", "-m"),
     task: str | None = typer.Option(None, help="Run one task by ID."),
-    suite: Literal["smoke", "repo", "holdout"] = typer.Option(
-        "repo", help="Five smoke, three repo or two reserved tasks."
+    variant: Literal["bash", "kestrel", "coder"] | None = typer.Option(
+        None, "--variant", help="Run only one approach."
+    ),
+    suite: Literal["smoke", "repo", "extended", "holdout"] = typer.Option(
+        "repo", help="Choose smoke (5), repo (3), extended (15) or holdout (2)."
+    ),
+    across_models: bool = typer.Option(
+        False, "--across-models", help="Allow different models with the same harness and tasks."
     ),
     shell_comparison: bool = typer.Option(False, "--shell-comparison", hidden=True),
     list_tasks: bool = typer.Option(False, "--list", help="List tasks without loading a model."),
@@ -404,6 +410,8 @@ def eval_coding(
         typer.echo(reporting.detail(row))
 
     try:
+        if across_models and not compare:
+            raise ValueError("--across-models requires --compare.")
         if shell_comparison and suite == "smoke":
             raise ValueError("Shell comparisons require repository tasks.")
         previous = Report.model_validate_json(compare.read_bytes()) if compare else None
@@ -427,13 +435,14 @@ def eval_coding(
                         progress,
                         task,
                         suite=suite,
+                        variants=(variant,) if variant else None,
                     )
                 )
         for line in reporting.summary(report):
             typer.echo(line)
         typer.echo(f"Report: {path}")
         if previous:
-            for line in reporting.compare(report, previous):
+            for line in reporting.compare(report, previous, across_models=across_models):
                 typer.echo(line)
     except (RuntimeError, ValueError, OSError) as exc:
         typer.echo(str(exc), err=True)

@@ -1,0 +1,121 @@
+{
+  "suite": "repo",
+  "shell_image": "python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+  "tools_by_variant": {
+    "coder": [
+      "run_shell"
+    ]
+  },
+  "image": "python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc",
+  "tasks": [
+    "routing",
+    "archive",
+    "cache"
+  ],
+  "version": "0.1.0",
+  "profile": {
+    "backend": "http://localhost:11434/v1",
+    "model": "qwen3:8b",
+    "kind": "ollama",
+    "digest": "500a1f067a9f7826",
+    "native_tools": true,
+    "thinking": true,
+    "max_window": 40960,
+    "window": 16384,
+    "probed_at": "2026-12-27T15:35:14+00:00"
+  },
+  "revision": "c43a1389ff1ef4ab92362e38dde0ebe88cb407f5-dirty",
+  "suite_hash": "e8f2dbb13edab1774d3a7c046f0255f40cf751a3e28309378323eaf191598fe8",
+  "source_hash": "61ee835f3e7c14364bdad51c83809be4b40a0e4d46aa366da637789d51097bf1",
+  "thinking": false,
+  "variants": [
+    "coder"
+  ],
+  "agent_tools": [
+    "read_file",
+    "edit_file",
+    "search_files",
+    "list_dir",
+    "run_tests"
+  ],
+  "limits": {
+    "max_steps": 10,
+    "max_tokens_total": null,
+    "max_wall_seconds": 120.0
+  },
+  "temperature": 0.0,
+  "trials": [
+    {
+      "task": "routing",
+      "variant": "coder",
+      "verdict": "public failure",
+      "steps": 9,
+      "seconds": 28.69,
+      "trace": "20261227-153514-8c3d",
+      "stop": "loop",
+      "model_calls": 9,
+      "tool_calls": 8,
+      "tokens": 10319,
+      "prompt_hash": "2d58f2a84b786e20c0d230f8217403cabe8ed3645873b72c519fbe4c435e7dd1",
+      "unchanged": 0,
+      "checks": "failed",
+      "edits": 0,
+      "skipped_commands": 1,
+      "reused_reads": 0,
+      "destructive_edits": 0,
+      "tool_errors": 5,
+      "failed_checks": 1,
+      "nudges": 1,
+      "repairs": 0,
+      "diagnosis": "no change"
+    },
+    {
+      "task": "archive",
+      "variant": "coder",
+      "verdict": "public failure",
+      "steps": 7,
+      "seconds": 26.72,
+      "trace": "20261227-153542-d625",
+      "stop": "loop",
+      "model_calls": 7,
+      "tool_calls": 7,
+      "tokens": 7500,
+      "prompt_hash": "946019a651e43a0a38888ab79115485e2a1b24b0b5b624e0805e0ca7395e25a8",
+      "unchanged": 0,
+      "checks": "failed",
+      "edits": 0,
+      "skipped_commands": 1,
+      "reused_reads": 0,
+      "destructive_edits": 0,
+      "tool_errors": 4,
+      "failed_checks": 1,
+      "nudges": 0,
+      "repairs": 0,
+      "diagnosis": "no change"
+    },
+    {
+      "task": "cache",
+      "variant": "coder",
+      "verdict": "passed",
+      "steps": 8,
+      "seconds": 33.01,
+      "trace": "20261227-153609-7444",
+      "stop": "final",
+      "model_calls": 8,
+      "tool_calls": 6,
+      "tokens": 8538,
+      "prompt_hash": "09ece3a2479e5f385dbad4edf7fcaff9613346ce8ebec32229f977cd6f16c10b",
+      "unchanged": 0,
+      "checks": "passed",
+      "edits": 1,
+      "skipped_commands": 0,
+      "reused_reads": 0,
+      "destructive_edits": 0,
+      "tool_errors": 1,
+      "failed_checks": 1,
+      "nudges": 1,
+      "repairs": 0,
+      "diagnosis": "passed"
+    }
+  ]
+}

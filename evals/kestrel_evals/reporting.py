@@ -19,6 +19,8 @@ def detail(row: Trial) -> str:
     if row.checks and row.variant not in ("bash", "hybrid", "coder"):
         notes.append(f"checks {row.checks}")
     for label, n in (
+        ("patch calls", row.patch_calls),
+        ("skipped commands", row.skipped_commands),
         ("reused reads", row.reused_reads),
         ("edit warnings", row.destructive_edits),
         ("unchanged", row.unchanged),
@@ -105,27 +107,30 @@ def summary(report: Report) -> list[str]:
     return lines
 
 
-def compare(new: Report, old: Report) -> list[str]:
-    """Only compare the same model, settings and suite, allowing code changes."""
+def compare(new: Report, old: Report, *, across_models: bool = False) -> list[str]:
+    """Change either the model or the harness while holding other settings fixed."""
 
     def settings(r: Report) -> tuple[object, ...]:
         return (
             r.suite,
             r.suite_hash,
-            r.profile.key,
+            r.profile.backend if across_models else r.profile.key,
             r.profile.window,
             r.limits,
             r.temperature,
             r.thinking,
             r.image,
             r.shell_image,
-            r.profile.digest,
+            r.source_hash if across_models else r.profile.digest,
         )
 
     if not new.suite_hash or settings(new) != settings(old):
         raise ValueError("Comparison needs matching suite, model, image and settings.")
+    if across_models and (not new.source_hash or new.tasks != old.tasks):
+        raise ValueError("Model comparisons require matching tasks and harness source.")
+    label = f"{new.profile.model} vs {old.profile.model}" if across_models else "vs previous"
     lines = [
-        delta(f"{variant_label(v)} vs previous", completed(new, v), completed(old, v))
+        delta(f"{variant_label(v)} {label}", completed(new, v), completed(old, v))
         for v in new.variants
         if v in old.variants
     ]

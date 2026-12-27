@@ -175,3 +175,104 @@ async def test_bash_workspace_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     )
     result = await registry.execute(ToolCall(id="1", name="bash", arguments={"command": "edit"}))
     assert not result.is_error and (tmp_path / "teams.py").read_text() == "changed"
+
+
+def test_cross_model_requires_matching_source_and_tasks() -> None:
+    a = runner.Report(
+        profile=Profile(model="small", backend="local"),
+        suite_hash="suite",
+        source_hash="code",
+        tasks=["routing"],
+    )
+    b = a.model_copy(update={"profile": Profile(model="large", backend="local")})
+    with pytest.raises(ValueError):
+        reporting.compare(a, b)
+    assert "small vs large" in reporting.compare(a, b, across_models=True)[0]
+    b.source_hash = "other"
+    with pytest.raises(ValueError):
+        reporting.compare(a, b, across_models=True)
+    b.source_hash = "code"
+    b.tasks = []
+    with pytest.raises(ValueError):
+        reporting.compare(a, b, across_models=True)
+
+
+EXTRA_FIXES = {
+    "paging": {"pages.py": "def page(items,index,n): return items[(index-1)*n:index*n]"},
+    "unique": {"tags.py": "def unique(tags): return list(dict.fromkeys(tags))"},
+    "defaults": {
+        "config.py": "def option(data,key,default):\n"
+        "    return default if data.get(key) is None else data[key]"
+    },
+    "intervals": {"timebox.py": "def overlap(a,b): return max(a[0],b[0]) < min(a[1],b[1])"},
+    "csv": {"reader.py": "import csv\ndef fields(line): return next(csv.reader([line]))"},
+    "chunks": {
+        "batch.py": "def chunks(items,n):\n"
+        "    return [items[i:i+n] for i in range(0,len(items),n)] if n>0 else []"
+    },
+    "ranking": {
+        "board.py": "def rank(rows): return [k for k,v in sorted(rows,key=lambda r:(-r[1],r[0]))]"
+    },
+    "suffix": {"names.py": "def strip_suffix(name,suffix): return name.removesuffix(suffix)"},
+    "duration": {"clockface.py": "def display(seconds): return '%d:%02d' % divmod(seconds,60)"},
+    "tax": {
+        "pricing.py": "def total(prices,tax_cents=0): return sum(prices)+tax_cents",
+        "orders.py": "from pricing import total\ndef invoice(prices,tax_cents=0):\n"
+        "    return {'due':total(prices,tax_cents)}",
+    },
+    "labels": {
+        "labels.py": "def join_names(names,separator=', '): return separator.join(names)",
+        "report.py": "from labels import join_names\ndef heading(names,separator=', '):\n"
+        "    return 'Team: '+join_names(names,separator)",
+    },
+    "stock": {
+        "inventory.py": "def available(items,minimum=1):\n"
+        "    return [i for i in items if i[1]>=minimum]",
+        "shop.py": "from inventory import available\ndef names(items,minimum=1):\n"
+        "    return [i[0] for i in available(items,minimum)]",
+    },
+}
+
+
+def test_extended_suite_keeps_holdout_separate():
+    tasks = runner.selection("extended", None)
+    assert len(tasks) == 15
+    assert tasks[:3] == runner.selection("repo", None)
+    assert {t.id for t in tasks[3:]} == set(EXTRA_FIXES)
+    assert all(isinstance(t, Repo) and not t.holdout and t.hidden for t in tasks)
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("task", runner.selection("extended", None)[3:], ids=lambda t: t.id)
+async def test_extended_grader(task: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DOCKER_CONFIG", DOCKER_CONFIG)
+    populate(task, tmp_path)
+    assert await grade(task, tmp_path, hidden=True) == "public failure"
+    for name, code in EXTRA_FIXES[task.id].items():
+        (tmp_path / name).write_text(code)
+    assert await grade(task, tmp_path, hidden=True) == "passed"
+
+
+@pytest.mark.live
+async def test_real_patch_in_coder_container_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from kestrel.core.types import ToolCall
+    from kestrel.safety.paths import Workspace
+    from kestrel.tools.registry import ToolContext, ToolRegistry
+    from kestrel_evals.shell_eval import shell_tool
+
+    monkeypatch.setenv("DOCKER_CONFIG", DOCKER_CONFIG)
+    task = repositories()[0]
+    tmp_path = tmp_path / "work"
+    tmp_path.mkdir()
+    populate(task, tmp_path)
+    cmd = """apply_patch teams.py 'QUEUES.get(tag,' 'QUEUES.get(tag.strip().lower(),'"""
+    for enabled in (False, True):
+        registry = ToolRegistry(
+            [shell_tool(task, tmp_path, patches=enabled)],
+            ToolContext(workspace=Workspace.open(tmp_path), env={}),
+        )
+        result = await registry.execute(ToolCall(id="1", name="bash", arguments={"command": cmd}))
+        assert result.is_error != enabled
+        if not enabled:
+            assert (tmp_path / "teams.py").read_text() == task.files["teams.py"]
+    assert await grade(task, tmp_path, hidden=True) == "passed"

@@ -46,20 +46,22 @@ Use `kestrel trace last` for those runs and `/trace` inside the shell for intera
 project runs. `kestrel ask "..."` sends one message without tools. `kestrel doctor`
 checks running backends.
 
-### Coding with Bash
+### Coding mode
 
-`kestrel code` selects the coder with one tool, `run_shell`. It uses Bash to inspect,
-edit and test the project. Bash must be on PATH (including on Windows, for example
-through Git Bash). Every command asks for approval by default. Each call starts a
-fresh shell in the project folder; directory and environment changes do not persist.
-Commands have a timeout and capped output. Ctrl-C stops the running process group.
-The workspace is a working directory, not an OS sandbox.
+Start `kestrel code` or switch with `/code`. The built-in coder uses five tools.
 
-Custom agents using `repo_map`, `run_tests`, `git_status` or `git_diff` must replace
-those tools and their prompt instructions with `run_shell`. An optional `test_command`
-is now a prompt hint, not an automatically selected runner. General file/PDF tools
-remain available through `/chat`. Test results appear in command output and the final
-answer; Kestrel does not infer a passing test suite from an arbitrary successful command.
+| Tool | Purpose | Default approval |
+| --- | --- | --- |
+| `search_files` | Locate text in the project | Automatic |
+| `read_file` | Read numbered lines | Automatic |
+| `edit_file` | Replace a unique block in a file already read | Confirm |
+| `write_file` | Create files | Confirm |
+| `run_shell` | Run tests, Git and project commands | Confirm |
+
+Bash must be on PATH for commands. Each command starts in the project folder
+with a fresh shell, a timeout and capped output. The shell can access paths
+outside the workspace. An optional `test_command` identifies the exact check
+to run after edits. Use `/chat` for general file and PDF tools.
 
 ### OpenRouter setup and chat
 

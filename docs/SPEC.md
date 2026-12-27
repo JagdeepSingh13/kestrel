@@ -499,22 +499,13 @@ Record the agent, Kestrel version, base model digest when known, configured ladd
 - Inspect the progress, nudge and stuck events to distinguish recovery from
   a successful task grade. The model ladder stays disabled in the benchmark.
 
-### Shell-only coder simplification (built)
+### Five-tool coder
 
-- The built-in coder exposes only `run_shell`: inspect, edit, test and review using
-  Bash commands. Bash must be on PATH, including on Windows. No persistent shell state.
-- Retired the dedicated repo-map, git and test-runner tools and their unit tests.
-  General file tools remain for other agents. Custom agent YAML must migrate retired
-  tool names to `run_shell`; `test_command` is a prompt hint for an approved shell call.
-- The policy recognizes checks separately from the tool registry. Hard budgets remain. prompt countdowns
-  and the experimental countdown variant are removed. `RunResult.checks` is retired.
-  Old logs can still display their recorded test status.
-- Bash and Python subprocess failures are untrusted error results. Timeout, cancellation
-  and output overflow stop the process group; output remains capped. Shell working
-  directories are not path jails. Commands still require approval by default.
-- The Bash coder benchmark uses the production prompt and a container-only shell adapter.
-- Validation: a scripted real-process repair, subprocess failure/cancellation coverage,
-  the offline suite, and a local model terminal smoke test when available.
+The built-in coder uses `search_files`, `read_file`, `edit_file`, `write_file` and
+`run_shell`. Edits, new files and commands require confirmation by default.
+The loop keeps one watchdog, hard budgets, revision tracking and bounded
+completion reminders. The [walkthrough](diagrams/coder.md) shows a repair.
+The Bash-only prompt and patch helper remain isolated in the evaluator.
 
 ### Edit reliability and context efficiency
 - The [edit walkthrough](HARNESS.md#edit-reliability-and-context-efficiency) covers

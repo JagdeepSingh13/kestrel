@@ -41,7 +41,7 @@ async def test_agent_uses_the_add_tool() -> None:
     from kestrel.core.events import EventBus
     from kestrel.core.loop import DEFAULT_SYSTEM_PROMPT, run_agent
     from kestrel.core.types import Event, EventType, StopReason
-    from kestrel.tools.demo import DemoToolbox
+    from tests.tools.demo import DemoToolbox
 
     events: list[Event] = []
     bus = EventBus("live")

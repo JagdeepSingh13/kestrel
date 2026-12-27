@@ -46,7 +46,7 @@ def snapshot(root: Path) -> Snapshot | None:
 class Progress:
     requires_edit: bool
     check_command: str | None = None
-    structured: bool = False
+    require_check: bool = False
     revision: int = 0
     verified: int | None = None
     failed: int | None = None
@@ -113,13 +113,9 @@ class Progress:
             if not self.requires_edit:
                 return ""
             if repeated:
-                return (
-                    "The same revision still fails. Do not rerun the check before editing. "
-                    + self.next_action()
-                )
+                return "The same revision still fails. Fix the cause before retesting."
             return (
-                "Check failed. Inspect the source behind the failure and fix it before retesting. "
-                + self.next_action()
+                "Check failed. Inspect the source behind the failure and fix it before retesting."
             )
         if (
             call.name == "edit_file"
@@ -132,36 +128,17 @@ class Progress:
             )
         return ""
 
-    def budget_hint(self, remaining: int) -> str:
-        """Reserve room for one edit, one check and a final response."""
-        if remaining != 3 or not self.requires_edit or not self.known or self.revision:
-            return ""
-        action = "edit_file" if self.structured else "run_shell with a targeted Python replacement"
-        return (
-            "Three turns remain and no workspace change was observed. "
-            f"If ready, use {action} to apply the fix now, then check it and report. "
-            "Preserve unrelated code. If blocked, explain why."
-        )
-
-    def next_action(self) -> str:
-        if self.structured:
-            return "Use read_file if needed, then call edit_file with the exact current text."
-        return (
-            "Call run_shell now to inspect the relevant source (ls or cat), "
-            "then edit it with a Python heredoc."
-        )
-
     def completion(self, answer: str) -> tuple[str, str] | None:
         if not self.requires_edit or "?" in answer[-120:] or _BLOCKED.search(answer):
             return None
         if self.known and self.revision == 0:
-            return "no_change", "No workspace edit observed. " + self.next_action()
+            return "no_change", "No workspace edit observed. Apply the requested change."
         if self.failed == self.revision:
-            return "failed_check", "The last check still fails. " + self.next_action()
+            return "failed_check", "The last check still fails. Fix it before reporting success."
         if (
             self.revision
             and self.verified != self.revision
-            and (self.structured or self.check_command)
+            and (self.require_check or self.check_command)
         ):
             return "verify", "Run the project checks on the latest edit before reporting success."
         return None

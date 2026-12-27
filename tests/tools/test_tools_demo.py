@@ -1,7 +1,7 @@
 """Demo toolbox: add and echo, with mistakes returned as ERROR results."""
 
 from kestrel.core.types import JSONObject, ToolCall
-from kestrel.tools.demo import DemoToolbox
+from tests.tools.demo import DemoToolbox
 
 
 async def run(name: str, arguments: JSONObject) -> tuple[str, bool]:

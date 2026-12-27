@@ -1,0 +1,72 @@
+{
+  "suite": "extended",
+  "shell_image": "python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2",
+  "tools_by_variant": {
+    "coder": [
+      "run_shell"
+    ]
+  },
+  "image": "python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc",
+  "tasks": [
+    "routing"
+  ],
+  "version": "0.1.0",
+  "profile": {
+    "backend": "http://localhost:11434/v1",
+    "model": "qwen3:8b",
+    "kind": "ollama",
+    "digest": "500a1f067a9f7826",
+    "native_tools": true,
+    "thinking": true,
+    "max_window": 40960,
+    "window": 16384,
+    "probed_at": "2026-12-27T16:00:39+00:00"
+  },
+  "revision": "c43a1389ff1ef4ab92362e38dde0ebe88cb407f5-dirty",
+  "suite_hash": "f417aa2329395c76cc823bab659b026df18ba81b5cf869401f9a125b3f23a78b",
+  "source_hash": "296fca37e0c659e0a65ab3184f6ebc091a876d42e7b7a3891934fa6e5ed810b4",
+  "thinking": false,
+  "variants": [
+    "coder"
+  ],
+  "agent_tools": [
+    "read_file",
+    "edit_file",
+    "search_files",
+    "list_dir",
+    "run_tests"
+  ],
+  "limits": {
+    "max_steps": 10,
+    "max_tokens_total": null,
+    "max_wall_seconds": 120.0
+  },
+  "temperature": 0.0,
+  "trials": [
+    {
+      "task": "routing",
+      "variant": "coder",
+      "verdict": "passed",
+      "steps": 9,
+      "seconds": 34.36,
+      "trace": "20261227-160039-9c4b",
+      "stop": "final",
+      "model_calls": 9,
+      "tool_calls": 7,
+      "tokens": 9967,
+      "prompt_hash": "9ec0e3b2ae32a9cbce3e273add0e2c52bf580833189b53e128cc7ab6ffd8fbfc",
+      "unchanged": 0,
+      "checks": "passed",
+      "edits": 1,
+      "patch_calls": 1,
+      "skipped_commands": 0,
+      "reused_reads": 1,
+      "destructive_edits": 0,
+      "tool_errors": 1,
+      "failed_checks": 1,
+      "nudges": 1,
+      "repairs": 0,
+      "diagnosis": "passed"
+    }
+  ]
+}

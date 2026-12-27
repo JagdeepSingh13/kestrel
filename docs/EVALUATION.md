@@ -9,7 +9,11 @@ benchmark runs the same local Ollama model on each issue in three fresh workspac
 |---|---|---|
 | Plain Bash | `bash` | A short system prompt and a plain tool loop with Bash |
 | Kestrel+tools | `kestrel` | Kestrel with listing, search, read, edit and public tests |
-| Kestrel+Bash | `coder` | Kestrel with the built-in coder prompt and isolated run_shell |
+| Kestrel+Bash | `coder` | Bash-only benchmark prompt and isolated run_shell |
+
+These are benchmark configurations. The interactive five-tool coder combines
+file editing and shell access. Its performance cannot be inferred directly
+from either benchmark variant. The evaluator never exposes host Bash.
 
 Install Qwen3 8B in Ollama and start Docker. Pull both pinned Python images once.
 
@@ -49,3 +53,21 @@ The three small synthetic issues are development examples. Reserve
 `--suite holdout` for a final check on two additional issues. For a quick
 Docker-free check, `--suite smoke` runs Kestrel+tools on five integer
 functions graded by a restricted interpreter. It cannot evaluate Bash.
+
+### Extended suite and model comparisons
+
+The extended suite runs the same three development issues plus twelve more.
+It covers boundaries, parsing, ordering, defaults and multi-file API changes.
+At three approaches per task this is 45 attempts per model.
+
+```sh
+uv run kestrel eval --suite extended --list
+uv run kestrel eval --suite extended --model qwen3:8b
+uv run kestrel eval --report second.json --compare first.json --across-models
+```
+
+For the last command, use reports from two installed local models with the
+same context window, backend, source, tasks, images and limits. Without
+`--across-models`, comparisons require the same model and permit harness changes.
+Use `uv run pytest -m live tests/evaluation/test_repo_evals.py -k extended_grader`
+to check each new fixture against its original code and a reference fix in Docker.

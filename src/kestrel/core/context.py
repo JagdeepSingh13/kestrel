@@ -127,13 +127,21 @@ class ContextManager:
                 continue
             body, end, suffix = (msg.content or "").partition("\n</untrusted>")
             if not end or not body.startswith(
-                ('<untrusted source="read_file:', '<untrusted source="run_shell:cat ')
+                ('<untrusted source="read_file:', '<untrusted source="run_shell:')
             ):
                 continue
             key = (msg.name, body)
             if key in seen:
                 rest[i] = msg.model_copy(
-                    update={"content": "[identical read shown later]" + suffix}
+                    update={
+                        "content": (
+                            "[identical read shown later]"
+                            if msg.name == "read_file"
+                            or body.startswith('<untrusted source="run_shell:cat ')
+                            else "[identical output shown later]"
+                        )
+                        + suffix
+                    }
                 )
             seen.add(key)
         kept = set(range(_latest_step_start(rest), len(rest)))

@@ -248,7 +248,13 @@ def test_shared_cloud_round_trip_and_modes(monkeypatch: pytest.MonkeyPatch, tmp_
     shell.handle("write a plan")
     assert "project cobalt" in str(sent(fake, 2))
     assert "private_token_value" not in str(sent(fake, 2))
-    assert {t.name for t in fake.calls[2].tools or []} == {"run_shell"}
+    assert {t.name for t in fake.calls[2].tools or []} == {
+        "read_file",
+        "edit_file",
+        "write_file",
+        "search_files",
+        "run_shell",
+    }
     saved = shell.sessions.load(original_id)
     assert saved and saved[0].provider == "ollama" and saved[0].agent == "coder"
     assert saved[1][-1].content == "Cloud code answer"

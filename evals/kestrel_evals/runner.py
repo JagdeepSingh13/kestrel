@@ -42,7 +42,7 @@ LIMITS = Limits(max_steps=10, max_wall_seconds=120)
 
 
 REPO_TOOLS = [*TOOLS, "search_files", "list_dir"]
-type Suite = Literal["smoke", "repo", "holdout"]
+type Suite = Literal["smoke", "repo", "extended", "holdout"]
 
 
 def selection(suite: Suite, task_id: str | None) -> list[Task | Repo]:
@@ -52,8 +52,12 @@ def selection(suite: Suite, task_id: str | None) -> list[Task | Repo]:
         tasks.extend(smoke())
     elif suite in ("repo", "holdout"):
         tasks.extend(t for t in repositories() if t.holdout == (suite == "holdout"))
+    elif suite == "extended":
+        tasks.extend(t for t in repositories() if not t.holdout)
+        data = files(__package__).joinpath("tasks", "extended.yaml").read_text("utf8")
+        tasks.extend(Repo.model_validate(item) for item in yaml.safe_load(data))
     else:
-        raise RuntimeError("Choose smoke, repo or holdout.")
+        raise RuntimeError("Choose smoke, repo, extended or holdout.")
     if task_id:
         tasks = [t for t in tasks if t.id == task_id]
         if not tasks:
@@ -86,6 +90,8 @@ class Trial(BaseModel):
     unchanged: int = 0
     checks: str | None = None
     edits: int = 0
+    patch_calls: int = 0
+    skipped_commands: int = 0
     reused_reads: int = 0
     destructive_edits: int = 0
     tool_errors: int = 0
@@ -102,6 +108,8 @@ class Trial(BaseModel):
         if not log.exists():
             return
         for event in read_events(log):
+            if event.type == EventType.loop_warning and event.data.get("signal") == "shell_guard":
+                self.skipped_commands += 1
             if event.type == EventType.progress:
                 self.reused_reads += int(bool(event.data.get("read_reused")))
                 if isinstance(count := event.data.get("destructive_edits"), int):
@@ -114,6 +122,13 @@ class Trial(BaseModel):
                     ).hexdigest()
             elif event.type == EventType.tool_call:
                 self.tool_calls += 1
+                args = event.data.get("arguments")
+                if (
+                    event.data.get("name") == "run_shell"
+                    and isinstance(args, dict)
+                    and str(args.get("command", "")).lstrip().startswith("apply_patch ")
+                ):
+                    self.patch_calls += 1
                 if event.data.get("name") == "run_tests":
                     self.checks = "unchecked"
             elif event.type == EventType.nudge:
@@ -242,12 +257,10 @@ async def agent(
         if not isinstance(task, Repo):
             raise ValueError("Coder requires a repository task.")
         # Never register host Bash in an unattended trial.
-        prompt = files("kestrel.agents").joinpath("builtin", "coder.yaml").read_text("utf8")
-        coder = AgentConfig.model_validate(yaml.safe_load(prompt))
         config = AgentConfig(
-            name="coder", tools=[], system=coder.system, temperature=0, limits=limits
+            name="coder", tools=[], system=shell_eval.CODER_PROMPT, temperature=0, limits=limits
         )
-        shell = shell_eval.shell_tool(task, root)
+        shell = shell_eval.shell_tool(task, root, patches=True)
         action = replace(shell, spec=shell.spec.model_copy(update={"name": "run_shell"}))
         instruction = instruction.replace(
             "Use run_tests for public checks.", f"Run public checks with {shell_eval.CHECK}."
@@ -265,7 +278,7 @@ async def agent(
         progress=Progress(
             True,
             shell_eval.CHECK if row.variant == "coder" else None,
-            structured=row.variant == "kestrel",
+            require_check=True,
         )
         if isinstance(task, Repo)
         else None,
@@ -412,6 +425,7 @@ async def evaluate(
                 files(__package__).joinpath(name).read_bytes()
                 for name in (
                     "tasks/repos.yaml",
+                    *(["tasks/extended.yaml"] if suite == "extended" else []),
                     "workers/worker.txt",
                     "repositories.py",
                     "sandbox.py",
@@ -449,7 +463,6 @@ def _report(profile: Profile, variants: tuple[Variant, ...]) -> Report:
             *suite.glob("*.py"),
             suite / "workers" / "worker.txt",
             suite / "workers" / "bash_worker.txt",
-            package / "agents/builtin/coder.yaml",
         ]
     ):
         digest.update(

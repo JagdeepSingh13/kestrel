@@ -15,7 +15,7 @@ FAIL = ToolResult(call_id="t", content="AssertionError", is_error=True)
 
 
 def test_only_latest_revision_can_pass() -> None:
-    state = Progress(True, structured=True)
+    state = Progress(True, require_check=True)
     assert state.completion("Let's make the necessary changes.")
     state.observe(EDIT, OK, True)
     assert state.completion("Done") == (
@@ -31,12 +31,12 @@ def test_only_latest_revision_can_pass() -> None:
     state.observe(CHECK, FAIL, False)
     assert state.completion("Done") == (
         "failed_check",
-        "The last check still fails. " + state.next_action(),
+        "The last check still fails. Fix it before reporting success.",
     )
 
 
 def test_check_repetition_still_trips_watchdog() -> None:
-    state = Progress(True, structured=True)
+    state = Progress(True, require_check=True)
     watch = Watchdog()
     for _ in range(3):
         signals = watch.after_tool(CHECK, FAIL, check=state.is_check(CHECK))
@@ -79,7 +79,7 @@ def test_shell_check_requires_exact_command() -> None:
 
 
 def test_stale_edit_and_retry_limits() -> None:
-    state = Progress(True, structured=True)
+    state = Progress(True, require_check=True)
     stale = ToolResult(call_id="e", is_error=True, content="ERROR: old_text was not found")
     assert "stale" in state.observe(EDIT, stale, False)
     for _ in range(3):
@@ -102,11 +102,12 @@ def test_snapshot_ignores_caches_and_detects_creation_and_removal(tmp_path: Path
     assert snapshot(tmp_path) == before
 
 
-def test_budget_hint_leaves_room_for_edit_check_and_reply() -> None:
-    policy = Progress(True)
-    assert not policy.budget_hint(4)
-    assert "no workspace change" in policy.budget_hint(3)
-    assert not policy.budget_hint(2)
-    assert not Progress(False).budget_hint(3)
-    policy.observe(EDIT, OK, True)
-    assert not policy.budget_hint(3)
+def test_coder_requires_configured_check_after_an_edit() -> None:
+    state = Progress.coder("Fix totals", "make test")
+    state.observe(EDIT, OK, True)
+    assert state.completion("Done")
+    check = ToolCall(id="c", name="run_shell", arguments={"command": "make test"})
+    state.observe(check, OK, False)
+    assert state.completion("Done") is None
+    state.observe(EDIT, OK, True)
+    assert state.completion("Done")

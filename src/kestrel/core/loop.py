@@ -91,6 +91,16 @@ class _Totals:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     tool_calls: int = 0
+    by_model: dict[str, list[int]] = field(default_factory=dict[str, list[int]])
+
+    def record(self, model: str, response: ModelResponse) -> None:
+        counts = self.by_model.setdefault(model, [0, 0, 0])
+        counts[0] += 1
+        if usage := response.usage:
+            counts[1] += usage.prompt_tokens or 0
+            counts[2] += usage.completion_tokens or 0
+            self.prompt_tokens += usage.prompt_tokens or 0
+            self.completion_tokens += usage.completion_tokens or 0
 
 
 async def run_agent(
@@ -117,8 +127,6 @@ async def run_agent(
         if provider is None or model is None:
             raise ValueError("run_agent needs a ladder, or a provider and a model")
         ladder = FixedLadder(Rung(provider, model))
-    by_model: dict[str, list[int]] = {}
-    """Steps, prompt tokens and completion tokens per model."""
     budgets = budgets or Budgets()
     specs = toolbox.specs()
     if progress is None:
@@ -202,16 +210,7 @@ async def run_agent(
                 temperature,
                 think if rung.think is None else rung.think,
             )
-            counts = by_model.setdefault(rung.name, [0, 0, 0])
-            counts[0] += 1
-            prompt_tokens = None
-            if response.usage is not None:
-                prompt_tokens = response.usage.prompt_tokens
-                totals.prompt_tokens += response.usage.prompt_tokens or 0
-                totals.completion_tokens += response.usage.completion_tokens or 0
-                counts[1] += response.usage.prompt_tokens or 0
-                counts[2] += response.usage.completion_tokens or 0
-
+            totals.record(rung.name, response)
             message = response.message
             repaired = repair(  # model_response above keeps the verbatim reply
                 message, specs, step=step, truncated=response.finish_reason == "length"
@@ -248,23 +247,17 @@ async def run_agent(
                 continue
             repairs_used = 0
 
-            nudge = None
-            if (
-                not repaired.calls
-                and specs
-                and not nudged
-                and not last_denied
-                and step < budgets.max_steps
-            ):
-                nudge = nudge_for(message.content, last_call_failed=last_failed)
-            if progress and not repaired.calls and not last_denied:
-                gap = progress.completion(message.content or "")
-                if gap:
+            if not repaired.calls:
+                gap = (
+                    progress.completion(message.content or "")
+                    if progress and not last_denied
+                    else None
+                )
+                nudge = None
+                if gap and progress:
                     kind, note = gap
-                    if at_limit:
-                        reason = StopReason.budget
-                        break
-                    if step == budgets.max_steps:
+                    if at_limit or step == budgets.max_steps:
+                        reason = StopReason.budget if at_limit else StopReason.max_steps
                         break
                     if not progress.needs_reminder(kind):
                         if await stop_for(Signal("stuck", kind, note), step):
@@ -272,20 +265,24 @@ async def run_agent(
                             break
                         continue
                     nudge = kind, f"{NOTE_PREFIX} {note} If blocked, explain why.)"
-            if nudge is not None and at_limit:
-                reason = StopReason.budget
-                break
-            if nudge is not None:
-                nudged = True
-                kind, note = nudge
-                if kind != "empty":
+                elif specs and not nudged and not last_denied and step < budgets.max_steps:
+                    nudge = nudge_for(message.content, last_call_failed=last_failed)
+
+                if nudge and at_limit:
+                    reason = StopReason.budget
+                    break
+                if message.content and (not nudge or nudge[0] != "empty"):
                     context.add(message.model_copy(update={"reasoning": None}))
-                context.add(Message(role=Role.user, content=note))
-                said = (message.content or "")[-200:]
-                bus.emit(EventType.nudge, step, {"kind": kind, "said": said})
-                continue
-            if not repaired.calls:
-                context.add(message.model_copy(update={"reasoning": None}))  # never resent
+                if nudge:
+                    nudged = True
+                    kind, note = nudge
+                    context.add(Message(role=Role.user, content=note))
+                    bus.emit(
+                        EventType.nudge,
+                        step,
+                        {"kind": kind, "said": (message.content or "")[-200:]},
+                    )
+                    continue
                 answer = message.content or ""
                 bus.emit(EventType.final, step, {"answer": answer})
                 reason = StopReason.final
@@ -293,7 +290,9 @@ async def run_agent(
 
             # A final answer always counts; a run that cannot fit its next prompt is stuck.
             full = watchdog.after_prompt(
-                over_budget=over_budget, prompt_tokens=prompt_tokens, window=context.window
+                over_budget=over_budget,
+                prompt_tokens=response.usage.prompt_tokens if response.usage else None,
+                window=context.window,
             )
             if full is not None:
                 if await stop_for(full, step):
@@ -306,7 +305,12 @@ async def run_agent(
             totals.tool_calls += 1
             before = await asyncio.to_thread(snapshot) if progress and snapshot else None
             hits = evidence.hits if evidence else 0
-            result = await _run_tool(toolbox, call, bus, step, clock, gate, specs, evidence)
+            guard = (
+                evidence.shell_guard(call, before)
+                if progress and progress.requires_edit and evidence
+                else ""
+            )
+            result = await _run_tool(toolbox, call, bus, step, clock, gate, specs, evidence, guard)
             content = (
                 result.content
                 if result.is_error and not result.outside  # Kestrel's own message
@@ -321,48 +325,22 @@ async def run_agent(
                 after = (
                     await asyncio.to_thread(snapshot) if snapshot and before is not None else None
                 )
-                changed = before != after if after is not None else None
-                check = progress.is_check(call)
-                hint = progress.observe(call, result, changed) or progress.budget_hint(
-                    budgets.max_steps - step
-                )
                 risks = (
                     await asyncio.to_thread(evidence.observe, call, result, before, after)
                     if evidence
                     else []
                 )
-                reused = bool(evidence and evidence.hits > hits)
-                if risks:
-                    content += _warn_edits(bus, step, risks)
-                    hint = (
-                        "Possible destructive edit. Keep the current code and restore missing "
-                        "definitions with a targeted insertion. Do not overwrite the whole file. "
-                        "Run the checks after repairing it."
-                    )
-                elif progress.requires_edit and evidence:
-                    if reused:
-                        hint = hint or "Unchanged. Edit using this copy."
-                    elif check and result.is_error and evidence.has_current_read():
-                        hint = (
-                            "Check failed. Reuse the source already in context where possible. "
-                            "Apply a targeted edit, then retest."
-                        )
-                if hint:
-                    content += f"\n{NOTE_PREFIX} {hint})"
-                bus.emit(
-                    EventType.progress,
+                check, feedback = _record_progress(
+                    progress,
+                    call,
+                    result,
+                    bus,
                     step,
-                    {
-                        "revision": progress.revision,
-                        "read_reused": reused,
-                        "destructive_edits": len(risks),
-                        "changed": changed,
-                        "check": check,
-                        "check_failed": check and result.is_error,
-                        "verified_revision": progress.verified,
-                        "hint": hint,
-                    },
+                    changed=before != after if after is not None else None,
+                    reused=bool(evidence and evidence.hits > hits),
+                    risks=risks,
                 )
+                content += feedback
             signals = [] if last_denied else watchdog.after_tool(call, result, check=check)
             for warning in (s for s in signals if s.level == "warn"):
                 bus.emit(
@@ -385,11 +363,11 @@ async def run_agent(
         bus.emit(EventType.error, totals.steps, {"kind": type(exc).__name__, "message": str(exc)})
         reason = StopReason.error
     except (asyncio.CancelledError, KeyboardInterrupt):
-        _end(bus, totals, StopReason.cancelled, clock() - started, by_model)
+        _end(bus, totals, StopReason.cancelled, clock() - started)
         raise
 
     wall = clock() - started
-    _end(bus, totals, reason, wall, by_model)
+    _end(bus, totals, reason, wall)
     return RunResult(
         run_id=bus.run_id,
         stopped_reason=reason,
@@ -399,6 +377,40 @@ async def run_agent(
         completion_tokens=totals.completion_tokens,
         wall_seconds=round(wall, 3),
     )
+
+
+def _record_progress(
+    progress: Progress,
+    call: ToolCall,
+    result: ToolResult,
+    bus: EventBus,
+    step: int,
+    *,
+    changed: bool | None,
+    reused: bool,
+    risks: list[Risk],
+) -> tuple[bool, str]:
+    """Record evidence once, keeping trusted advice separate from file excerpts."""
+    hint = progress.observe(call, result, changed)
+    check = progress.is_check(call)
+    if risks:
+        hint = "Possible destructive edit. Review and restore missing code before testing."
+    bus.emit(
+        EventType.progress,
+        step,
+        {
+            "revision": progress.revision,
+            "read_reused": reused,
+            "destructive_edits": len(risks),
+            "changed": changed,
+            "check": check,
+            "check_failed": check and result.is_error,
+            "verified_revision": progress.verified,
+            "hint": hint,
+        },
+    )
+    detail = _warn_edits(bus, step, risks) if risks else ""
+    return check, detail + (f"\n{NOTE_PREFIX} {hint})" if hint else "")
 
 
 def _warn_edits(bus: EventBus, step: int, risks: list[Risk]) -> str:
@@ -505,21 +517,25 @@ async def _run_tool(
     gate: PermissionGate | None,
     specs: list[ToolSpec],
     evidence: FileEvidence | None = None,
+    guard: str = "",
 ) -> ToolResult:
     """Check permission, then execute one call. A refused or crashing call becomes an
     `ERROR:` result the model can read, never a crashed run."""
     bus.emit(EventType.tool_call, step, _call_data(call))
-    if call.arguments_error is not None:  # guard: repair() never lets one through
-        result = ToolResult(
-            call_id=call.id,
-            content=(
-                f"ERROR: the arguments for {call.name} are {call.arguments_error}. "
-                "Send the call again with the arguments as one JSON object."
-            ),
-            is_error=True,
+
+    def skipped(message: str) -> ToolResult:
+        error = ToolResult(call_id=call.id, content=message, is_error=True)
+        bus.emit(EventType.tool_result, step, _result_data(call, error, 0))
+        return error
+
+    if guard:
+        bus.emit(EventType.loop_warning, step, {"signal": "shell_guard", "detail": guard})
+        return skipped(f"ERROR: Command skipped. {guard}")
+    if call.arguments_error is not None:
+        return skipped(
+            f"ERROR: the arguments for {call.name} are {call.arguments_error}. "
+            "Send the call again with the arguments as one JSON object."
         )
-        bus.emit(EventType.tool_result, step, _result_data(call, result, 0))
-        return result
     try:
         early = toolbox.precheck(call)
     except Exception:  # a broken check must not end the run; execute reports the problem
@@ -541,13 +557,7 @@ async def _run_tool(
             },
         )
         if not decision.allowed:
-            result = ToolResult(
-                call_id=call.id,
-                content=f"{DENIED_PREFIX}{call.name} was not run: {decision.reason}",
-                is_error=True,
-            )
-            bus.emit(EventType.tool_result, step, _result_data(call, result, 0))
-            return result
+            return skipped(f"{DENIED_PREFIX}{call.name} was not run: {decision.reason}")
     if evidence and (cached := await asyncio.to_thread(evidence.reuse, call)):
         bus.emit(EventType.tool_result, step, {**_result_data(call, cached, 0), "cached": True})
         return cached
@@ -626,7 +636,6 @@ def _end(
     totals: _Totals,
     reason: StopReason,
     wall: float,
-    by_model: dict[str, list[int]],
 ) -> None:
     bus.emit(
         EventType.run_end,
@@ -640,7 +649,7 @@ def _end(
             "wall_seconds": round(wall, 3),
             "by_model": {
                 name: {"steps": c[0], "prompt_tokens": c[1], "completion_tokens": c[2]}
-                for name, c in by_model.items()
+                for name, c in totals.by_model.items()
             },
         },
     )

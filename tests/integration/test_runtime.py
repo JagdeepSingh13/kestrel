@@ -52,16 +52,22 @@ async def test_run_without_terminal(
 
 
 @pytest.mark.parametrize("approve", [False, True])
-async def test_writes_require_consent(shell_data_dir: Path, approve: bool) -> None:
+@pytest.mark.parametrize("action", ["run_shell", "write_file"])
+async def test_writes_require_consent(shell_data_dir: Path, approve: bool, action: str) -> None:
     async def consent(call: ToolCall, spec: ToolSpec) -> ConfirmAnswer:
-        assert call.name == "run_shell"
+        assert call.name == action
         return "yes"
 
     project = shell_data_dir / "project"
     project.mkdir()
     fake = FakeProvider(
         [
-            FakeProvider.tool_call("run_shell", {"command": "echo ok > example.txt"}),
+            FakeProvider.tool_call(
+                action,
+                {"command": "echo ok > example.txt"}
+                if action == "run_shell"
+                else {"path": "example.txt", "content": "ok"},
+            ),
             FakeProvider.text("finished"),
         ]
     )
@@ -91,7 +97,7 @@ async def test_remote_rejected_before_open(
         )
 
 
-async def test_shell_coder_repairs_and_verifies_fixture(shell_data_dir: Path) -> None:
+async def test_coder_repairs_and_verifies_fixture(shell_data_dir: Path) -> None:
     project = shutil.copytree(
         Path(__file__).parents[1] / "fixtures/coder/calc", shell_data_dir / "calc"
     )
@@ -99,24 +105,23 @@ async def test_shell_coder_repairs_and_verifies_fixture(shell_data_dir: Path) ->
     approved: list[str] = []
 
     async def consent(call: ToolCall, spec: ToolSpec) -> ConfirmAnswer:
-        assert call.name == "run_shell"
-        approved.append(str(call.arguments["command"]))
+        approved.append(call.name)
         return "yes"
 
-    python = shlex.quote(sys.executable)
-    check = f"{python} -m unittest discover -s tests"
-    edit = (
-        "from pathlib import Path; p = Path('calc/stats.py'); "
-        "p.write_text(p.read_text().replace('(count(values) - 1)', 'count(values)'))"
-    )
-    commands = [check, "cat calc/stats.py", f"{python} -c {shlex.quote(edit)}", check]
+    check = f"{shlex.quote(sys.executable)} -m unittest discover -s tests"
+    path = "calc/stats.py"
     fake = FakeProvider(
         [
-            *(
-                FakeProvider.tool_call("run_shell", {"command": c}, call_id=str(i))
-                for i, c in enumerate(commands)
+            FakeProvider.tool_call("run_shell", {"command": check}, call_id="1"),
+            FakeProvider.tool_call("search_files", {"text": "def mean"}, call_id="2"),
+            FakeProvider.tool_call("read_file", {"path": path}, call_id="3"),
+            FakeProvider.tool_call(
+                "edit_file",
+                {"path": path, "old_text": "(count(values) - 1)", "new_text": "count(values)"},
+                call_id="4",
             ),
-            FakeProvider.text("Fixed mean; unittest passed."),
+            FakeProvider.tool_call("run_shell", {"command": check}, call_id="5"),
+            FakeProvider.text("Fixed mean. Unit tests passed."),
         ]
     )
     ui = CliFrontend()
@@ -133,13 +138,19 @@ async def test_shell_coder_repairs_and_verifies_fixture(shell_data_dir: Path) ->
         confirm=consent,
         on_event=display,
     )
-    assert approved == commands
-    assert {t.name for t in fake.calls[0].tools or []} == {"run_shell"}
+    assert approved == ["run_shell", "edit_file", "run_shell"]
+    assert {t.name for t in fake.calls[0].tools or []} == {
+        "read_file",
+        "edit_file",
+        "write_file",
+        "search_files",
+        "run_shell",
+    }
     results = [e.data for e in events if e.type == EventType.tool_result]
     assert results[0]["is_error"] and "FAILED" in str(results[0]["content"])
     assert not results[-1]["is_error"] and "OK" in str(results[-1]["content"])
     assert "<untrusted" in str(fake.calls[1].messages[-1].content)
-    assert result.stopped_reason == "final" and result.steps == 5
+    assert result.stopped_reason == "final" and result.steps == 6
     assert "checks" not in events[-1].data  # exit zero is not a test-status assertion
 
 
@@ -164,7 +175,10 @@ async def test_cached_cat_still_needs_consent_and_diff_is_untrusted(shell_data_d
     project.mkdir()
     file = project / "teams.py"
     file.write_text('QUEUES = {"sales": "leads"}\nvalue = 1\n')
-    commands = ["cat teams.py"] * 3 + ["echo 'value = 2' > teams.py", "cat teams.py"]
+    commands = ["cat teams.py"] * 3 + [
+        'python3 -c \'open("teams.py", "w").write("value = 2")\'',
+        "cat teams.py",
+    ]
     decisions = iter(["yes", "yes", "no", "yes", "yes"])
     events: list[Event] = []
 
@@ -196,3 +210,40 @@ async def test_cached_cat_still_needs_consent_and_diff_is_untrusted(shell_data_d
         fake.calls[4].messages[-1].content
     )
     assert sum("QUEUES" in (m.content or "") for m in fake.calls[2].messages) == 1
+
+
+async def test_overwrite_is_skipped_before_consent(shell_data_dir: Path) -> None:
+    project = shell_data_dir / "project"
+    project.mkdir()
+    file = project / "teams.py"
+    file.write_text("QUEUES = {}")
+    fake = FakeProvider(
+        [
+            FakeProvider.tool_call("run_shell", {"command": "echo broken > teams.py"}),
+            FakeProvider.text("I am blocked."),
+            FakeProvider.text("I am blocked."),
+        ]
+    )
+    events: list[Event] = []
+    await kestrel.run(
+        "Fix routing",
+        workspace=project,
+        model="test",
+        open_provider=scripted(fake),
+        on_event=events.append,
+    )
+    assert file.read_text() == "QUEUES = {}"
+    assert not any(e.type == EventType.permission for e in events)
+    assert any(e.data.get("signal") == "shell_guard" for e in events)
+    assert "overwrite" in str(fake.calls[1].messages[-1].content)
+    assert "apply_patch" not in str(fake.calls[1].messages)
+
+
+async def test_no_change_retry_drops_empty_assistant_reply(shell_data_dir: Path) -> None:
+    project = shell_data_dir / "project"
+    project.mkdir()
+    fake = FakeProvider([FakeProvider.text(""), FakeProvider.text("Blocked: need details.")])
+    await kestrel.run("Fix routing", workspace=project, model="test", open_provider=scripted(fake))
+    assert len(fake.calls) == 2
+    assert all(m.content or m.tool_calls for m in fake.calls[1].messages)
+    assert "No workspace edit" in str(fake.calls[1].messages[-1].content)

@@ -19,8 +19,8 @@ from kestrel.core.events import (
 from kestrel.core.loop import run_agent
 from kestrel.core.types import Event, EventType, JSONObject, JSONValue
 from kestrel.safety.redact import REDACTED, Redactor
-from kestrel.tools.demo import DemoToolbox
 from tests.providers.fake import FakeProvider
+from tests.tools.demo import DemoToolbox
 
 NOW = datetime(2026, 11, 11, 10, 15, 2, tzinfo=UTC)
 
