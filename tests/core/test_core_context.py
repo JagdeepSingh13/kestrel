@@ -1,4 +1,4 @@
-"""Context manager: fit the conversation into a small window (spec section 7)."""
+"""Context manager: fit the conversation into a small window."""
 
 from kestrel.core.context import (
     MESSAGE_OVERHEAD_TOKENS,

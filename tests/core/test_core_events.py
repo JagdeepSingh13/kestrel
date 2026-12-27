@@ -109,7 +109,7 @@ def test_find_run_by_last_and_prefix(tmp_path: Path) -> None:
 
 
 async def test_recorded_run_replays_to_the_same_result(tmp_path: Path) -> None:
-    """Spec 13: feed a log's model replies back through the loop; same events come out."""
+    """Feed a log's model replies back through the loop; same events come out."""
 
     async def run(provider: FakeProvider, log: Path) -> tuple[str | None, list[EventType]]:
         writer = JsonlWriter(log, Redactor({}).json)

@@ -97,7 +97,7 @@ def summary(events: list[Event]) -> list[str]:
         f"model      {start.get('model')} on {profile.get('kind', start.get('provider'))}",
     ]
     if end.get("checks"):
-        lines.append(f"tests      {end['checks']}")
+        lines.append(f"checks     project checks {end['checks']}")
     if "agent" in start:
         lines.append(
             f"agent      {start['agent']} · Kestrel {start.get('kestrel_version', '?')} · "
@@ -145,6 +145,8 @@ def summary(events: list[Event]) -> list[str]:
         revision = latest.get("revision")
         verified = revision is not None and revision == latest.get("verified_revision")
         status = "check passed" if verified else "unverified"
+        if latest.get("checks"):
+            status = f"project checks {latest['checks']}"
         lines.append(
             f"workspace  revision {revision} ({status}) · risks {risks} · cached reads {reused}"
         )
@@ -269,7 +271,8 @@ def describe(event: Event, *, full: bool = False) -> str:
             return (
                 f"{d.get('stopped_reason')}: {d.get('steps')} steps, {d.get('tool_calls')} tool "
                 f"calls, {d.get('prompt_tokens')} in, {d.get('completion_tokens')} out, "
-                f"{d.get('wall_seconds')}s" + (f" · tests {d['checks']}" if d.get("checks") else "")
+                f"{d.get('wall_seconds')}s"
+                + (f" · project checks {d['checks']}" if d.get("checks") else "")
             )
         case _:
             return text(d)

@@ -22,8 +22,10 @@ def load(path: Path) -> JSONObject:
     return data
 
 
-def test_corpus_is_big_enough() -> None:
-    assert len(CASES) >= 30  # M4 done criterion
+def test_corpus_covers_all_outcomes() -> None:
+    assert len(CASES) >= 30
+    outcomes = {json.loads(path.read_text(encoding="utf-8"))["expect"]["kind"] for path in CASES}
+    assert outcomes == {"calls", "final", "reject"}
 
 
 @pytest.mark.parametrize("path", CASES, ids=[p.stem for p in CASES])

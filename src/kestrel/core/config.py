@@ -13,8 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from kestrel.core.types import JSONObject
 
 DEFAULT_WORKSPACE = "~/Documents/kestrel-workspace"
-"""The agents' only folder unless config.toml says `workspace = "..."` (owner, 2026-11-14:
-outside the Kestrel checkout, so a repo in it never sits inside Kestrel's own git repo)."""
+"""Fallback for one-shot runs and interactive launches from home."""
 
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -52,8 +51,8 @@ class ProviderConfig(_Strict):
         return env.get(self.api_key_env) or None
 
 
-# Default ports of common local backends (spec section 4.2). mlx-lm also defaults to
-# 8080; discovery tells llama.cpp and mlx-lm apart (gap 2).
+# Default ports of common local backends. mlx-lm also defaults to
+# 8080; discovery tells llama.cpp and mlx-lm apart.
 BUILTIN_PROVIDERS: dict[str, ProviderConfig] = {
     "ollama": ProviderConfig(base_url="http://localhost:11434/v1"),
     "lmstudio": ProviderConfig(base_url="http://localhost:1234/v1"),
@@ -104,7 +103,7 @@ class KestrelConfig(_Strict):
     """Workspace for one-shot runs and interactive launches from home."""
     providers: dict[str, ProviderConfig] = Field(default_factory=lambda: dict(BUILTIN_PROVIDERS))
     tools: dict[str, JSONObject] = Field(default_factory=dict[str, JSONObject])
-    """Per-tool settings (M4+). Kept as plain JSON until those tools exist."""
+    """Reserved per-tool settings."""
     mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict[str, McpServerConfig])
     """MCP servers (M5), by name. Only defined here, never in agent files."""
 
@@ -138,7 +137,7 @@ def default_config_path(env: Mapping[str, str], platform: str = sys.platform) ->
 
 
 def default_data_dir(env: Mapping[str, str]) -> Path:
-    """Where Kestrel keeps its own files (gap 4): `$KESTREL_DATA_DIR`, else
+    """Where Kestrel keeps its own files: `$KESTREL_DATA_DIR`, else
     `$XDG_DATA_HOME/kestrel`, else `~/.local/share/kestrel`, on every OS."""
     if override := env.get("KESTREL_DATA_DIR"):
         return Path(override).expanduser()

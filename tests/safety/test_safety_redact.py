@@ -1,4 +1,4 @@
-"""Redactor: no secret ever reaches a log line (spec gaps 6 and 11)."""
+"""Redactor: check known secrets in log output."""
 
 from kestrel.core.types import JSONValue
 from kestrel.safety.redact import REDACTED, Redactor

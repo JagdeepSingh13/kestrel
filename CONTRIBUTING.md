@@ -1,66 +1,49 @@
-# Contributing
+# Developing Kestrel
 
-Kestrel is in early development. Issues and ideas are welcome on [GitHub Issues](https://github.com/JagdeepSingh13/kestrel/issues).
+Use Python 3.12+ and uv. From the checkout, run `uv sync --locked` and
+`uv run kestrel --help`. For a command that follows your edits from any
+directory, run `uv tool install --python 3.12 --editable .`.
 
-## Setup
+## Follow a repair
 
-Run the following in this checkout for development. The editable tool points at
-your source, so edits take effect the next time you launch `kestrel` in any project.
+1. [CLI](src/kestrel/cli/app.py) selects a project and model.
+   [Shell](src/kestrel/cli/shell.py) handles input. The [command registry](src/kestrel/cli/commands/registry.py)
+   drives dispatch, help and completion.
+2. [Runtime](src/kestrel/runtime.py) combines the [agent YAML](src/kestrel/agents/builtin/),
+   permissions, model choices and event log for one request. A session groups
+   multiple requests. The terminal and Python API share this runtime.
+3. [Context](src/kestrel/core/context.py) fits messages and tool descriptions
+   to the window. [Providers](src/kestrel/providers/) translate the wire format.
+   The [loop](src/kestrel/core/loop.py) handles replies, budgets, retries and
+   [model changes](src/kestrel/ladder.py).
+4. [Reliability](src/kestrel/reliability/) handles malformed calls, repeated
+   actions and edit evidence. [Permissions](src/kestrel/safety/permissions.py)
+   gate execution. [Tools](src/kestrel/tools/) return results as untrusted data.
+5. [Events](src/kestrel/core/events.py) feed the terminal and redacted JSONL log.
+   [Inspection](src/kestrel/core/inspection.py) compares saved runs.
+   [Evaluations](evals/README.md) grade the resulting files independently.
 
-```bash
-uv sync --locked
-uv tool install --python 3.12 --editable .
-uv tool update-shell
+Watch a scripted model reproduce a failure, edit a temporary copy and rerun
+the tests locally. The file and process tools are real.
+
+```sh
+uv run pytest -qs tests/integration/test_runtime.py -k coder_repairs
 ```
 
-Open a new terminal. Use `kestrel --version` to check the installation. If switching
-from a regular uv install, add `--reinstall` to the tool install command.
-Run `uv run kestrel` inside this repo to use the locked development environment.
+## Before submitting
 
-## CLI map
-
-Start at [app.py](src/kestrel/cli/app.py) for terminal flags or
-[shell.py](src/kestrel/cli/shell.py) for interactive input.
-[project.py](src/kestrel/cli/project.py) prepares the workspace and local backend.
-Both entry points use [agent_run.py](src/kestrel/cli/agent_run.py) to run an agent.
-
-- [commands/](src/kestrel/cli/commands/) handles slash commands. Register each handler once in [registry.py](src/kestrel/cli/commands/registry.py) so help and completion agree.
-- [workspace.py](src/kestrel/cli/commands/workspace.py) handles agents, folders and tools. [history.py](src/kestrel/cli/commands/history.py) handles sessions and saved runs.
-- [ui/](src/kestrel/cli/ui/) owns input, progress, prompts and trace rendering.
-
-## Follow one message through Kestrel
-
-Start with [the shell walkthrough](docs/diagrams/shell.md). To follow a message in code, open [Shell.handle](src/kestrel/cli/shell.py). It separates slash commands from ordinary messages.
-
-| If you want to change | Start here | Check with |
-|---|---|---|
-| Help, completion order or command availability | [Command registry](src/kestrel/cli/commands/registry.py) | [Shell tests](tests/cli/test_cli_shell.py) |
-| Model selection, cloud consent or conversation switching | [Model commands](src/kestrel/cli/commands/models.py) | [Model tests](tests/cli/test_cli_models.py) |
-| Retry, escalation or backend settings | [Routing commands](src/kestrel/cli/commands/routing.py) and [ladder](src/kestrel/ladder.py) | [Ladder tests](tests/cli/test_cli_ladder.py) |
-| The tools and instructions used on a turn | [Shared runtime](src/kestrel/runtime.py), [terminal adapter](src/kestrel/cli/agent_run.py) and [agent definitions](src/kestrel/agents/builtin/) | [Runtime tests](tests/integration/test_runtime.py) and [shell driver](tests/cli/shell_support.py) |
-| When the agent calls a tool, retries or stops | [Agent loop](src/kestrel/core/loop.py) | [Loop tests](tests/core/test_core_loop.py) |
-| Comparing saved runs | [Inspection](src/kestrel/core/inspection.py) and [trace UI](src/kestrel/cli/ui/trace.py) | [Inspection tests](tests/core/test_inspection.py) |
-| Turning a logged reply into a regression case | [Failure reports](src/kestrel/cli/commands/report.py) | [Report tests](tests/cli/test_cli_report.py) |
-
-For a quick exercise, run `uv run pytest tests/cli/test_cli_models.py -k shared_cloud`.
-Follow the assertions that check which messages and tools each model received.
-The test uses a temporary workspace and scripted provider replies.
-
-## Before you push
-All four must pass (CI runs them on macOS, Ubuntu and Windows):
-
-```bash
+```sh
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright
 uv run pytest
 ```
 
-`uv run ruff format .` fixes formatting. Tests that need a real local model are marked `@pytest.mark.live` and run only with `uv run pytest -m live`.
+CI runs these checks on Linux, macOS and Windows. Add regression coverage
+for behavior changes. Default tests use scripted responses. Mark tests needing
+external services with `pytest.mark.live` and select them with `-m live`.
+Keep the failing calculator fixture intact. Use a disposable copy for demos.
 
-## Rules
-- Read [docs/SPEC.md](docs/SPEC.md) before changing behavior; update it in the same change if an interface moves.
-- Tests with every change. Unit tests never hit a real model or the network.
-- Type hints everywhere (pyright strict).
-- No new dependency without discussing it first.
-- Conventional commit messages: `feat:`, `fix:`, `test:`, `docs:`, `refactor:`, `chore:`, `ci:`.
+Update the [usage guide](docs/USAGE.md) for interface changes. Attach paired
+results to performance claims. Review logs for private data before sharing
+[issues](https://github.com/JagdeepSingh13/kestrel/issues).

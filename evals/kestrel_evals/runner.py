@@ -17,10 +17,19 @@ import yaml
 from pydantic import BaseModel
 
 from kestrel.__about__ import __version__
+from kestrel.agents.loader import parse_agent
 from kestrel.agents.schema import AgentConfig, Limits
 from kestrel.core.config import BUILTIN_PROVIDERS, ProviderConfig, default_data_dir
 from kestrel.core.events import new_run_id, read_events, runs_dir
-from kestrel.core.types import Event, EventType, ProviderError, StopReason
+from kestrel.core.types import (
+    ConfirmAnswer,
+    Event,
+    EventType,
+    ProviderError,
+    StopReason,
+    ToolCall,
+    ToolSpec,
+)
 from kestrel.providers.openai_compat import open_provider
 from kestrel.providers.profiles import Profile, ProfileCache, probe
 from kestrel.reliability.progress import Progress
@@ -33,9 +42,24 @@ from .baselines import baseline
 from .repositories import Repo, grade, repositories
 from .smoke_grader import Task, check, smoke
 
-type Variant = Literal["raw", "basic", "kestrel", "bash", "hybrid", "coder"]
+type Variant = Literal["raw", "basic", "kestrel", "bash", "hybrid", "coder", "production"]
 VARIANTS: tuple[Variant, ...] = ("kestrel",)
-REPO_VARIANTS: tuple[Variant, ...] = ("bash", "kestrel", "coder")
+REPO_VARIANTS: tuple[Variant, ...] = ("kestrel", "production")
+SUPPORTED = {*REPO_VARIANTS, "bash", "coder"}
+
+
+def production_agent() -> AgentConfig:
+    """Ignore user overrides and fail closed if the shipped tool set changes."""
+    data = files("kestrel.agents").joinpath("builtin", "coder.yaml").read_text("utf8")
+    config = parse_agent(data, "builtin/coder.yaml")
+    if (
+        config.tools != ["read_file", "edit_file", "write_file", "search_files", "run_shell"]
+        or config.mcp
+    ):
+        raise ValueError("Review the isolated coder adapter for the new tool set.")
+    return config
+
+
 BACKEND = BUILTIN_PROVIDERS["ollama"]
 TOOLS = ["read_file", "edit_file"]
 LIMITS = Limits(max_steps=10, max_wall_seconds=120)
@@ -90,6 +114,7 @@ class Trial(BaseModel):
     unchanged: int = 0
     checks: str | None = None
     edits: int = 0
+    approvals: int = 0
     patch_calls: int = 0
     skipped_commands: int = 0
     reused_reads: int = 0
@@ -107,6 +132,7 @@ class Trial(BaseModel):
         log = runs_dir(os.environ) / f"{self.trace}.jsonl"
         if not log.exists():
             return
+        public_step = None
         for event in read_events(log):
             if event.type == EventType.loop_warning and event.data.get("signal") == "shell_guard":
                 self.skipped_commands += 1
@@ -129,6 +155,13 @@ class Trial(BaseModel):
                     and str(args.get("command", "")).lstrip().startswith("apply_patch ")
                 ):
                     self.patch_calls += 1
+                if (
+                    self.variant == "production"
+                    and event.data.get("name") == "run_shell"
+                    and isinstance(args, dict)
+                    and args.get("command") == shell_eval.CHECK
+                ):
+                    public_step = event.step
                 if event.data.get("name") == "run_tests":
                     self.checks = "unchecked"
             elif event.type == EventType.nudge:
@@ -139,17 +172,21 @@ class Trial(BaseModel):
                 failed = bool(event.data.get("is_error"))
                 self.tool_errors += int(failed)
                 self.unchanged += int(bool(event.data.get("unchanged")))
-                if event.data.get("name") == "run_tests":
+                if event.data.get("name") == "run_tests" or public_step == event.step:
                     self.failed_checks += int(failed)
                     self.checks = "failed" if failed else "passed"
-                elif event.data.get("name") == "edit_file" and not failed:
+                elif (
+                    self.variant != "production"
+                    and event.data.get("name") == "edit_file"
+                    and not failed
+                ):
                     self.edits += 1
                     self.checks = "unchecked"
-            elif event.type == EventType.progress and self.variant == "coder":
+            elif event.type == EventType.progress and self.variant in ("production", "coder"):
                 if event.data.get("changed"):
                     self.edits += 1
                     self.checks = "unchecked"
-                if event.data.get("check"):
+                if self.variant == "coder" and event.data.get("check"):
                     if event.data.get("verified_revision") is not None:
                         self.checks = "passed"
                     elif event.data.get("check_failed"):
@@ -201,6 +238,7 @@ class Report(BaseModel):
     agent_tools: list[str] = [*TOOLS, "run_tests"]
     limits: Limits = LIMITS
     temperature: float = 0
+    require_edit: bool = False
     trials: list[Trial] = []
 
 
@@ -236,7 +274,13 @@ def repo_tool(task: Repo, root: Path) -> Tool:
 
 
 async def agent(
-    task: Task | Repo, root: Path, profile: Profile, row: Trial, limits: Limits
+    task: Task | Repo,
+    root: Path,
+    profile: Profile,
+    row: Trial,
+    limits: Limits,
+    *,
+    require_edit: bool = False,
 ) -> None:
     """Use the production runtime with a fixed isolated tool set."""
 
@@ -253,7 +297,20 @@ async def agent(
     )
 
     instruction = task.instruction
-    if row.variant == "coder":
+    progress = None
+    if row.variant == "production":
+        if not isinstance(task, shell_eval.ProductionRepo):
+            raise ValueError("Production requires an isolated repository.")
+        shipped = production_agent()
+        config = shipped.model_copy(
+            update={"tools": shipped.tools[:-1], "temperature": 0.0, "limits": limits}
+        )
+        action = shell_eval.shell_tool(task, root, production=True)
+        progress = Progress.for_task(instruction, shell_eval.CHECK)
+        if require_edit:
+            progress.requires_edit = True
+            progress.inferred = False
+    elif row.variant == "coder":
         if not isinstance(task, Repo):
             raise ValueError("Coder requires a repository task.")
         # Never register host Bash in an unattended trial.
@@ -268,23 +325,31 @@ async def agent(
     else:
         action = public_tool(task, root)
 
+    if isinstance(task, Repo) and row.variant != "production":
+        progress = Progress(
+            True, shell_eval.CHECK if row.variant == "coder" else None, require_check=True
+        )
+
     def track(event: Event) -> None:
         row.trace = event.run_id
         row.steps = event.step
 
+    async def confirm(call: ToolCall, spec: ToolSpec) -> ConfirmAnswer:
+        if row.variant == "production" and call.name in {"run_shell", "write_file", "edit_file"}:
+            row.approvals += 1
+            return "yes"
+        return "no"
+
     result = await execute(
+        confirm=confirm,
         on_event=track,
         shell_root="/work" if row.variant == "coder" else None,
-        progress=Progress(
-            True,
-            shell_eval.CHECK if row.variant == "coder" else None,
-            require_check=True,
-        )
-        if isinstance(task, Repo)
-        else None,
+        progress=progress,
         task=instruction,
         agent=config,
-        workspace=Workspace.open(root),
+        workspace=shell_eval.ContainerWorkspace.open(root)
+        if row.variant == "production"
+        else Workspace.open(root),
         provider_name="ollama",
         provider_config=BACKEND,
         open_provider=open_provider,
@@ -309,11 +374,14 @@ async def trial(
     profile: Profile,
     *,
     limits: Limits = LIMITS,
+    require_edit: bool = False,
     on_cancel: Callable[[Trial], None] | None = None,
 ) -> Trial:
     """Grade a single attempt in a disposable workspace."""
-    if variant not in REPO_VARIANTS or (isinstance(task, Task) and variant != "kestrel"):
+    if variant not in SUPPORTED or (isinstance(task, Task) and variant != "kestrel"):
         raise ValueError("Unsupported approach for this suite.")
+    if variant == "production":
+        task = shell_eval.ProductionRepo.model_validate(task, from_attributes=True)
     row = Trial(task=task.id, variant=variant, checks="unchecked")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "work"
@@ -324,8 +392,8 @@ async def trial(
         start = time.monotonic()
         try:
             async with asyncio.timeout(limits.max_wall_seconds):
-                if variant in ("kestrel", "coder"):
-                    await agent(task, root, profile, row, limits)
+                if variant in ("kestrel", "coder", "production"):
+                    await agent(task, root, profile, row, limits, require_edit=require_edit)
                 else:
                     async with open_provider("ollama", BACKEND) as provider:
                         row.trace = new_run_id()
@@ -381,19 +449,22 @@ async def evaluate(
     *,
     suite: Suite = "smoke",
     variants: tuple[Variant, ...] | None = None,
+    require_edit: bool = False,
     limits: Limits = LIMITS,
 ) -> tuple[Report, Path]:
     """Run a complete paired comparison or a single named task."""
     tasks = selection(suite, task_id)
     if variants is None:
         variants = VARIANTS if suite == "smoke" else REPO_VARIANTS
-    if not set(variants).issubset(REPO_VARIANTS):
+    if require_edit and "production" not in variants:
+        raise ValueError("--require-edit needs a production trial.")
+    if not set(variants).issubset(SUPPORTED):
         raise RuntimeError("Legacy baselines are supported only in historical reports.")
     if not variants or len(set(variants)) != len(variants):
         raise RuntimeError("Choose distinct variants.")
     if suite != "smoke":
         await sandbox.preflight()
-    if {"bash", "coder"}.intersection(variants):
+    if {"bash", "coder", "production"}.intersection(variants):
         if suite == "smoke":
             raise RuntimeError("Shell comparisons require repository tasks.")
         probe_output = await sandbox.run(
@@ -408,16 +479,18 @@ async def evaluate(
         raise RuntimeError(f"{model} lacks native tool support.")
     report = await asyncio.to_thread(_report, profile, variants)
     report.limits = limits
+    report.require_edit = require_edit
     report.suite = suite
     report.tasks = [t.id for t in tasks]
     if suite != "smoke":
         report.agent_tools = [*REPO_TOOLS, "run_tests"]
         report.image = sandbox.IMAGE
-        if {"bash", "coder"}.intersection(variants):
+        if {"bash", "coder", "production"}.intersection(variants):
             report.shell_image = shell_eval.IMAGE
             for variant in variants:
                 report.tools_by_variant[variant] = {
                     "coder": ["run_shell"],
+                    "production": production_agent().tools,
                     "bash": ["bash"],
                 }.get(variant, report.agent_tools)
         report.suite_hash = hashlib.sha256(
@@ -442,9 +515,12 @@ async def evaluate(
         partial.replace(path)
         progress(row)
 
-    for task in tasks:
-        for variant in variants:
-            row = await trial(task, variant, profile, limits=limits, on_cancel=save)
+    for index, task in enumerate(tasks):
+        order = variants[::-1] if index % 2 and set(variants) == set(REPO_VARIANTS) else variants
+        for variant in order:
+            row = await trial(
+                task, variant, profile, limits=limits, require_edit=require_edit, on_cancel=save
+            )
             save(row)
             if row.verdict == "infrastructure error":
                 raise RuntimeError(f"Backend or sandbox error. Incomplete results in {path}")
@@ -460,6 +536,7 @@ def _report(profile: Profile, variants: tuple[Variant, ...]) -> Report:
     for source in sorted(
         [
             *package.rglob("*.py"),
+            package / "agents" / "builtin" / "coder.yaml",
             *suite.glob("*.py"),
             suite / "workers" / "worker.txt",
             suite / "workers" / "bash_worker.txt",

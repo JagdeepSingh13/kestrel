@@ -1,4 +1,4 @@
-"""What an agent file may contain (spec section 10)."""
+"""What an agent file may contain."""
 
 from typing import Literal
 
@@ -37,7 +37,7 @@ class AgentConfig(_Strict):
     """Empty: the shell's current provider."""
     allow_cloud: bool = False
     tool_mode: Literal["auto", "native", "json", "react"] = "auto"
-    """Only native tool calls exist until M4; other modes are accepted and ignored."""
+    """The runtime uses native tool calls. This setting is reserved."""
     temperature: float = Field(default=0.2, ge=0, le=2)
     system: str | None = None
     """The agent's instructions. Empty: Kestrel's default system prompt."""

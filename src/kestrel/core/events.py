@@ -12,7 +12,7 @@ from kestrel.core.config import default_data_dir
 from kestrel.core.types import LIVE_ONLY_EVENTS, Event, EventType, JSONObject, JSONValue
 
 SIDE_FILE_BYTES = 64 * 1024
-"""Strings longer than this go to a side file next to the log (gap 13)."""
+"""Strings longer than this go to a side file next to the log."""
 
 type Subscriber = Callable[[Event], None]
 type Redact = Callable[[JSONValue], JSONValue]
@@ -86,7 +86,7 @@ class JsonlWriter:
 
     def _maybe_side_file(self, key: str, value: JSONValue) -> JSONValue:
         """Values over 64KB go to a file next to the log (text as .txt, lists and objects
-        as .json); the event keeps the path (spec gap 13)."""
+        as .json); the event keeps the path."""
         if value is None or isinstance(value, bool | int | float):
             return value
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)

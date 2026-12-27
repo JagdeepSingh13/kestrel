@@ -109,3 +109,68 @@ def test_coder_requires_configured_check_after_an_edit() -> None:
     assert state.completion() is None
     state.observe(EDIT, OK, True)
     assert state.completion()
+
+
+def test_repair_request_keeps_explanations_and_dry_runs_read_only() -> None:
+    for text in (
+        "Explain how to fix routing",
+        "Why does this test fail?",
+        "Can you review my fix for cache?",
+        "Fix the parser, but don't edit files",
+        "Fix routing (dry run)",
+        "Fix routing, explanation only",
+    ):
+        assert Progress.for_task(text).completion("Here is the plan.") is None
+    for text in (
+        "Fix routing",
+        "Please repair the failing test",
+        "Could you please patch the parser?",
+        "Implement this change",
+        "Fix mean without changing the tests",
+    ):
+        state = Progress.for_task(text)
+        assert state.completion("I'll do that.") == (
+            "no_change",
+            "No workspace edit observed. Apply the requested change.",
+        )
+        assert state.completion("Which parser?") is None
+
+
+def test_check_outputs_never_satisfy_a_repair_or_verify_a_changed_revision() -> None:
+    state = Progress.for_task("Fix parsing")
+    state.observe(CHECK, OK, True)
+    assert state.completion() and state.checks == "unchecked"
+    state.observe(EDIT, OK, True)
+    state.observe(CHECK, OK, False)
+    assert state.checks == "passed"
+    state.observe(EDIT, OK, True)
+    assert state.checks == "unchecked"
+    state.observe(CHECK, FAIL, False)
+    assert state.checks == "failed"
+    state.observe(CHECK, OK, None)
+    assert state.checks == "unknown"
+
+
+def test_failure_diagnostics_use_observed_data_only() -> None:
+    from kestrel.core.types import Message, Role
+    from kestrel.reliability.progress import failure_context, failure_source
+
+    output = 'File "/work/test.py", line 9\nAssertionError: pages.page: expected [1], got []'
+    source = Message(
+        role=Role.tool,
+        tool_call_id="1",
+        name="read_file",
+        content="1| def page(items):\n2|     return []",
+    )
+    assert "expected [1], got []" in failure_context(output)
+    assert "return []" in failure_source(output, [source])
+    assert not failure_source(output, [source, Message(role=Role.user, content="Next task")])
+    assert not failure_source(output.replace("pages.page", "x.y"), [source])
+
+
+def test_expected_actual_labels_need_an_observed_call_and_matching_value() -> None:
+    from kestrel.reliability.progress import assertion_values
+
+    assert assertion_values("> assert mean([1, 3]) == 2\nE  assert 4 == 2") == "Expected 2, got 4"
+    assert not assertion_values("AssertionError: 4 != 2")
+    assert not assertion_values("> assert mean([1, 3]) == 2\nE  assert 4 == 5")

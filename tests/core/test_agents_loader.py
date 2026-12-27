@@ -1,4 +1,4 @@
-"""Agent files: checked fully, errors point at the exact line (spec section 10, gap 7)."""
+"""Agent files: checked fully, errors point at the exact line."""
 
 from pathlib import Path
 

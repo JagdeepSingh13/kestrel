@@ -1,4 +1,4 @@
-"""FakeProvider: scripted replies for tests. No network, no model (spec section 4.4)."""
+"""FakeProvider: scripted replies for tests. No network, no model."""
 
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field

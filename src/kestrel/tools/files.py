@@ -1,5 +1,6 @@
 """Read and edit workspace files through the path and permission checks."""
 
+import hashlib
 import itertools
 import os
 import re
@@ -9,7 +10,14 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field
 
-from kestrel.tools.registry import FileStamp, ToolContext, ToolError, UnchangedEditError, tool
+from kestrel.tools.registry import (
+    FileStamp,
+    OutsideError,
+    ToolContext,
+    ToolError,
+    UnchangedEditError,
+    tool,
+)
 
 MAX_READ_BYTES = 1_000_000
 MAX_LIST_ENTRIES = 300
@@ -189,6 +197,8 @@ def write_file(
         raise ToolError(
             f"{path} already exists. Use edit_file or set overwrite=true to replace it."
         )
+    if existed and file.stat().st_size <= MAX_READ_BYTES and file.read_bytes() == content.encode():
+        raise UnchangedEditError("No change made. The file already has this content.")
     before = _line_count(file) if existed else 0
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(content, encoding="utf-8")
@@ -233,12 +243,33 @@ def append_file(
     return f"appended {added} line(s) to {name}, now {len(lines)} lines. End of file:\n{shown}"
 
 
+def _miss(file: Path, text: str) -> tuple[Path, FileStamp, str]:
+    return file, _stamp(file), hashlib.sha256(text.encode()).hexdigest()
+
+
+def _check_edit(ctx: ToolContext, args: BaseModel) -> str | None:
+    if problem := _read_first(ctx, args):
+        return problem
+    old = getattr(args, "old_text", "")
+    if old == getattr(args, "new_text", ""):
+        raise UnchangedEditError(
+            "Skipped identical old_text and new_text. Change the failing expression."
+        )
+    file = ctx.workspace.resolve(getattr(args, "path", ""))
+    if file.is_file() and _miss(file, old) in ctx.missed_edits:
+        return (
+            "Skipped repeated invalid old_text on the same file version. "
+            "Choose a smaller unique block or search for the implementation in another file."
+        )
+    return None
+
+
 @tool(
     side_effects=True,
     permission="confirm",
     text_args=["old_text", "new_text"],
     timeout=10,
-    precheck=_read_first,
+    precheck=_check_edit,
 )
 def edit_file(
     ctx: ToolContext,
@@ -308,14 +339,20 @@ def edit_file(
         first = at_line + 1
     elif exact > 1 or len(places) > 1:
         where = ", ".join(str(i + 1) for i in places[:5]) if places else "several places"
+        ctx.missed_edits.add(_miss(file, old_text))
         count = max(exact, len(places))
         raise ToolError(
             f"old_text matches {count} places in {path} (lines {where}). Include more "
             "lines around it so it matches once."
         )
     else:
-        raise ToolError(
-            f"old_text was not found in {path}. read_file it and copy the text exactly."
+        ctx.missed_edits.add(_miss(file, old_text))
+        anchors = {line.strip() for line in wanted if line.strip()}
+        at_line = next((i for i, line in enumerate(plain) if line.strip() in anchors), 0)
+        excerpt = _numbered(plain, max(1, at_line), min(len(plain), at_line + 5))[:700]
+        raise OutsideError(
+            f"old_text was not found in {path}. Copy a smaller unique block. "
+            "Check imported helpers if the logic lives elsewhere. Current lines:\n" + excerpt
         )
     if new == old:
         raise UnchangedEditError(

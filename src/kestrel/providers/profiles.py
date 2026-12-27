@@ -98,7 +98,7 @@ def is_local(base_url: str) -> bool:
 
 
 def cache_path(env: Mapping[str, str]) -> Path:
-    """`$KESTREL_CACHE_DIR`, `$XDG_CACHE_HOME/kestrel`, else `~/.cache/kestrel` (gap 4)."""
+    """`$KESTREL_CACHE_DIR`, `$XDG_CACHE_HOME/kestrel`, else `~/.cache/kestrel`."""
     if override := env.get("KESTREL_CACHE_DIR"):
         root = Path(override).expanduser()
     elif xdg := env.get("XDG_CACHE_HOME"):

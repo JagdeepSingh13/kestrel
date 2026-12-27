@@ -276,3 +276,79 @@ async def test_real_patch_in_coder_container_only(tmp_path: Path, monkeypatch: p
         if not enabled:
             assert (tmp_path / "teams.py").read_text() == task.files["teams.py"]
     assert await grade(task, tmp_path, hidden=True) == "passed"
+
+
+def test_scorecard_matches_by_task_and_rejects_duplicate_or_incomplete_trials() -> None:
+    from scripts.score_coder import scorecard
+
+    report = runner.Report(
+        profile=Profile(model="test", backend="local"),
+        suite_hash="suite",
+        source_hash="source",
+        variants=("kestrel", "production"),
+        tasks=["routing", "cache"],
+        trials=[
+            runner.Trial(task="routing", variant="kestrel", verdict="passed", trace="a"),
+            runner.Trial(
+                task="routing", variant="production", verdict="timeout", trace="b", tokens=9
+            ),
+            runner.Trial(
+                task="cache", variant="production", verdict="passed", trace="c", tokens=11
+            ),
+            runner.Trial(task="cache", variant="kestrel", verdict="regression", trace="d"),
+        ],
+    )
+    text = scorecard([report])
+    assert "gained cache · lost routing" in text
+    assert "production | 1/2 | 0 | 0 | 1 | 0.0s | 0.0s | 20 | 20 |" in text
+    with pytest.raises(ValueError, match="repeated"):
+        scorecard([report, report])
+    report.trials[-1].verdict = "infrastructure error"
+    with pytest.raises(ValueError, match="Incomplete"):
+        scorecard([report])
+
+
+@pytest.mark.live
+async def test_production_container_public_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from kestrel.core.types import ToolCall
+    from kestrel.tools.registry import ToolContext, ToolRegistry
+    from kestrel_evals.shell_eval import CHECK, ContainerWorkspace, ProductionRepo, shell_tool
+
+    monkeypatch.setenv("DOCKER_CONFIG", DOCKER_CONFIG)
+    task = ProductionRepo.model_validate(repositories()[0], from_attributes=True)
+    workspace = ContainerWorkspace.open(tmp_path / "fixture")
+    populate(task, workspace.root)
+    registry = ToolRegistry(
+        [shell_tool(task, workspace.root, production=True)],
+        ToolContext(workspace=workspace, env={}),
+    )
+    check = ToolCall(id="1", name="run_shell", arguments={"command": CHECK})
+    before = await registry.execute(check)
+    assert before.is_error and "/work/test_project.py" in before.content
+    assert "inbox.dispatch: expected" in before.content and "got {" in before.content
+    assert "Question" not in before.content
+    workspace.resolve("/work/teams.py").write_text(FIXES["routing"]["teams.py"])
+    after = await registry.execute(check)
+    assert not after.is_error and after.content == "exit code 0"
+    assert await grade(task, workspace.root, hidden=True) == "passed"
+
+
+def test_public_pass_and_hidden_failure_are_distinct() -> None:
+    row = runner.Trial(
+        variant="production", task="intervals", verdict="hidden failure", checks="passed"
+    )
+    detail = reporting.detail(row)
+    assert "grade hidden failure" in detail
+    assert "public checks passed" in detail
+
+
+def test_diagnostics_reveal_only_public_examples() -> None:
+    from kestrel_evals.shell_eval import ProductionRepo
+
+    for task in runner.selection("extended", None):
+        fixture = ProductionRepo.model_validate(task, from_attributes=True)
+        before = fixture.workspace()
+        assert before["test_project.py"].count("got {actual!r}") == len(fixture.public) + len(
+            fixture.regression
+        )
+        assert fixture.model_copy(update={"hidden": []}).workspace() == before

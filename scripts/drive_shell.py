@@ -1,6 +1,6 @@
 """Drive the real `kestrel` shell in a pseudo-terminal and print what the screen shows.
 
-Dev tool for live checks (used by the kestrel-live-tester agent). Unix only. Needs a
+Dev tool for live checks. Unix only. Needs a
 running backend. pyte (a terminal emulator) is pulled in just for this run:
 
     uv run --no-project -q --with pyte==0.8.2 python scripts/drive_shell.py STEP...

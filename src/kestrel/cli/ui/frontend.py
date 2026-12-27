@@ -497,7 +497,8 @@ def _run_summary(event: Event) -> Text:
     reason = _str(data.get("stopped_reason"))
     tokens = _int(data.get("prompt_tokens")) + _int(data.get("completion_tokens"))
     parts = [
-        *([f"tests {data['checks']}"] if data.get("checks") else []),
+        *([f"project checks {data['checks']}"] if data.get("checks") else []),
+        *(["no independent grade"] if data.get("checks") == "passed" else []),
         f"{data.get('steps')} steps",
         *_model_split(data.get("by_model")),
         f"{data.get('tool_calls')} tools",

@@ -270,3 +270,41 @@ async def test_unchanged_normalized_edit(ws: Path, before: str, after: str) -> N
     assert registry.precheck(edit) is None
     assert not (await registry.execute(edit)).is_error
     assert file.read_bytes() == original.replace(b"1", b"3")
+
+
+async def test_failed_match_unblocks_after_the_file_changes(ws: Path) -> None:
+    registry = ToolRegistry(
+        [read_file, edit_file, write_file],
+        ToolContext(workspace=Workspace(ws), env={}),
+    )
+    read = ToolCall(id="r", name="read_file", arguments={"path": "src/app.py"})
+    edit = ToolCall(
+        id="e",
+        name="edit_file",
+        arguments={
+            "path": "src/app.py",
+            "old_text": "d = 4",
+            "new_text": "d = 5",
+        },
+    )
+    await registry.execute(read)
+    assert (await registry.execute(edit)).is_error
+    assert registry.precheck(edit) is not None
+    (ws / "src/app.py").write_text("d = 4\n")
+    assert "changed" in str(registry.precheck(edit))
+    await registry.execute(read)
+    assert registry.precheck(edit) is None
+    assert not (await registry.execute(edit)).is_error
+
+
+async def test_rewriting_identical_file_has_no_effect(ws: Path) -> None:
+    result = await result_of(
+        ws,
+        "write_file",
+        {
+            "path": "src/app.py",
+            "content": "a = 1\nb = 2\nc = 3\n",
+            "overwrite": True,
+        },
+    )
+    assert result.is_error and result.unchanged

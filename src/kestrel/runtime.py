@@ -247,7 +247,7 @@ async def execute(
                 )
                 await ladder.begin()
                 if progress is None and agent.name == "coder":
-                    progress = Progress(check_command=agent.test_command)
+                    progress = Progress.for_task(task, agent.test_command)
                 result = await run_agent(
                     task,
                     ladder=ladder,

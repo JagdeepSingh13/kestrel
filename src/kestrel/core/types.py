@@ -81,7 +81,7 @@ class ToolSpec(_Model):
     side_effects: bool = False
     confirm_if_true: str | None = None
     """Name of a boolean argument that, when true, makes an allowed call need confirmation
-    (e.g. `write_file`'s `overwrite`, spec gap 5)."""
+    (e.g. `write_file`'s `overwrite`)."""
     text_args: list[str] = Field(default_factory=list[str])
     """String arguments that hold free text (a file's content, code). Only these may have
     double-escaped new lines repaired (M4)."""
@@ -108,7 +108,7 @@ class StreamChunk(_Model):
     """One piece of a streamed reply.
 
     Pieces carry `text` and/or `reasoning`. The final chunk carries the assembled
-    reply in `done`, so callers never stitch pieces themselves (spec gap 3).
+    reply in `done`, so callers never stitch pieces themselves.
     """
 
     text: str = ""
@@ -156,7 +156,7 @@ class Provider(Protocol):
 
 
 class EventType(StrEnum):
-    """Kinds of things that happen during a run (spec section 11)."""
+    """Kinds of things that happen during a run."""
 
     run_start = "run_start"
     profile = "profile"
@@ -240,6 +240,7 @@ class RunResult(_Model):
     prompt_tokens: int
     completion_tokens: int
     wall_seconds: float
+    checks: str | None = None
 
 
 @dataclass(frozen=True)
@@ -316,7 +317,7 @@ class PermissionGate(Protocol):
 
 
 class Frontend(Protocol):
-    """Whoever is watching a run: the CLI now, web or Telegram later (spec gap 12)."""
+    """Receives events from a run."""
 
     def on_event(self, event: Event) -> None:
         """Called for every event, including live-only ones."""

@@ -1,4 +1,4 @@
-"""Seam: run_agent() driven by scripted FakeProvider replies (spec M2 done list and more)."""
+"""Seam: run_agent() driven by scripted FakeProvider replies."""
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator, Sequence

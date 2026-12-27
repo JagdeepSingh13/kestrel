@@ -53,7 +53,9 @@ def test_run_summary_displays_checks(checks: str, capsys: pytest.CaptureFixture[
     CliFrontend().on_event(
         _event(EventType.run_end, checks=checks, stopped_reason="final", tool_calls=2)
     )
-    assert f"tests {checks}" in capsys.readouterr().err
+    summary = capsys.readouterr().err
+    assert f"project checks {checks}" in summary
+    assert ("no independent grade" in summary) == (checks == "passed")
 
 
 def test_compact_shell_trace_keeps_last_diagnostic(capsys: pytest.CaptureFixture[str]) -> None:

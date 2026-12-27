@@ -27,7 +27,13 @@ from kestrel.core.types import (
     ToolSpec,
 )
 from kestrel.reliability.edits import FileEvidence, Risk
-from kestrel.reliability.progress import Progress, Snapshot
+from kestrel.reliability.progress import (
+    Progress,
+    Snapshot,
+    assertion_values,
+    failure_context,
+    failure_source,
+)
 from kestrel.reliability.repair import repair
 from kestrel.reliability.watchdog import Signal, Watchdog, WatchLimits
 
@@ -135,7 +141,7 @@ async def run_agent(
     def handle_reply(message: Message, step: int, at_limit: bool) -> StopReason | Signal | None:
         nonlocal nudged
         text = message.content or ""
-        gap = progress.completion() if progress and not last_denied else None
+        gap = progress.completion(text) if progress and not last_denied else None
         nudge = None
         if gap and progress:
             kind, note = gap
@@ -247,6 +253,13 @@ async def run_agent(
                 reused=bool(evidence and evidence.hits > hits),
                 risks=risks,
             )
+            if check and result.is_error:
+                if values := assertion_values(result.content):
+                    content += "\n" + wrap_untrusted("assertion", values)
+                if len(result.content) > 1000 and (focus := failure_context(result.content)):
+                    content += "\n" + wrap_untrusted("failed check", focus)
+                if source := failure_source(result.content, context.history):
+                    content += "\n" + wrap_untrusted("previously seen source", source)
             content += feedback
         signal = None if last_denied else watchdog.after_tool(call, result, check=check)
         if signal and signal.level == "warn":
@@ -339,7 +352,7 @@ async def run_agent(
         _end(bus, totals, StopReason.cancelled, clock() - started)
         raise
 
-    return _end(bus, totals, reason, clock() - started, answer)
+    return _end(bus, totals, reason, clock() - started, answer, progress)
 
 
 def _record_progress(
@@ -363,6 +376,7 @@ def _record_progress(
         step,
         {
             "revision": progress.revision,
+            "checks": progress.checks,
             "read_reused": reused,
             "destructive_edits": len(risks),
             "changed": changed,
@@ -567,7 +581,12 @@ def _message_data(message: Message) -> JSONObject:
 
 
 def _end(
-    bus: EventBus, totals: _Totals, reason: StopReason, wall: float, answer: str | None = None
+    bus: EventBus,
+    totals: _Totals,
+    reason: StopReason,
+    wall: float,
+    answer: str | None = None,
+    progress: Progress | None = None,
 ) -> RunResult:
     result = RunResult(
         run_id=bus.run_id,
@@ -577,6 +596,7 @@ def _end(
         prompt_tokens=totals.prompt_tokens,
         completion_tokens=totals.completion_tokens,
         wall_seconds=round(wall, 3),
+        checks=progress.checks if progress else None,
     )
     bus.emit(
         EventType.run_end,

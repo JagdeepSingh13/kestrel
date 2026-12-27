@@ -4,21 +4,27 @@ from .runner import Report, Trial
 
 
 def variant_label(variant: str) -> str:
-    return {"bash": "Plain Bash", "kestrel": "Kestrel+tools", "coder": "Kestrel+Bash"}.get(
-        variant, variant
-    )
+    return {
+        "production": "Production",
+        "bash": "Plain Bash",
+        "kestrel": "Kestrel+tools",
+        "coder": "Kestrel+Bash",
+    }.get(variant, variant)
 
 
 def detail(row: Trial) -> str:
     """Display facts from the trace separately from the independent grade."""
-    notes = [row.diagnosis or row.verdict]
+    notes = [f"grade {row.verdict}"]
+    if row.diagnosis and row.diagnosis != row.verdict:
+        notes.append(row.diagnosis)
     if row.diagnosis == "no change" and not row.tool_calls:
         notes.append("no tool calls")
     if row.stop and row.stop != "final":
         notes.append(row.stop)
     if row.checks and row.variant not in ("bash", "hybrid", "coder"):
-        notes.append(f"checks {row.checks}")
+        notes.append(f"public checks {row.checks}")
     for label, n in (
+        ("approvals", row.approvals),
         ("patch calls", row.patch_calls),
         ("skipped commands", row.skipped_commands),
         ("reused reads", row.reused_reads),
@@ -64,6 +70,8 @@ def delta(label: str, new: dict[str, Trial], old: dict[str, Trial]) -> str:
 def summary(report: Report) -> list[str]:
     """Aggregate cost including failed attempts and identify gains by name."""
     lines: list[str] = []
+    if report.require_edit:
+        lines.append("Production experiment · edit required")
     if report.tasks and any(
         set(completed(report, v)) != set(report.tasks) for v in report.variants
     ):
@@ -89,6 +97,14 @@ def summary(report: Report) -> list[str]:
                 lines.append(f"  Solved after failed checks {recovered}/{len(failed)}")
             if gaps:
                 lines.append(f"  Passing checks with failed grade {gaps}")
+    if "production" in report.variants and "kestrel" in report.variants:
+        lines.append(
+            delta(
+                "Production vs Kestrel+tools",
+                completed(report, "production"),
+                completed(report, "kestrel"),
+            )
+        )
     if "coder" in report.variants and "bash" in report.variants:
         lines.append(
             delta(
@@ -122,6 +138,7 @@ def compare(new: Report, old: Report, *, across_models: bool = False) -> list[st
             r.image,
             r.shell_image,
             r.source_hash if across_models else r.profile.digest,
+            r.require_edit if across_models else None,
         )
 
     if not new.suite_hash or settings(new) != settings(old):

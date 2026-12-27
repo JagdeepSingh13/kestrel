@@ -1,130 +1,136 @@
 # Using Kestrel
 
-Type `/` to browse commands. Tab completes names and options.
+[Install and try the calculator](../README.md). To update after pulling,
+run `uv tool install --python 3.12 --reinstall .` in the checkout.
+Remove the command with `uv tool uninstall kestrel`.
 
-| Command | What it does |
+## Pick a workspace
+
+| Command | Workspace and behavior |
 |---|---|
-| `/model` | Pick a local or OpenRouter model. Filter with `/model search qwen`. |
-| `/chat` | Return to general chat in the same conversation. |
-| `/code [NAME]` | Start coding here or in a subfolder. |
-| `/tools` | List tools and permissions. Use `/tools context` for the token budget. |
-| `/workspace NAME` | Change folders. Use `/workspace /` to reset. Switching folders clears the conversation. |
-| `/clear` | Start a fresh conversation. Saved chats remain available. |
-| `/resume` | Pick a saved chat, use `/resume list` or `/resume last`. |
-| `/retry` | Retry the previous message. Use `/retry up` for the next configured model. |
-| `/trace` | Inspect the latest run. Use `/trace list` for recent runs or `/trace export [id] --step N` to save a redacted test case. |
-| `/help` | Show all commands available in this session. |
-| `/exit` | Quit. Ctrl+D also works. |
+| `kestrel` or `kestrel code` | Chat or code in the launch folder. Starting from home uses the configured workspace. |
+| `kestrel --resume` | Continue the latest project conversation. |
+| `kestrel doctor` | Check available backends and models. |
+| `kestrel chat --provider lmstudio --model NAME` | Use an already running LM Studio server. |
+| `kestrel ask "Hello" -m qwen3:8b` | Single model request without tools. |
+| `kestrel run "List files" --agent default -m qwen3:8b` | Use the configured workspace, normally `~/Documents/kestrel-workspace`. |
 
-Use `@` for file completion, Ctrl+J for a new line and Ctrl+O for the latest trace.
-The status bar shows context usage. The interactive shell enables color even when it inherits `NO_COLOR`.
+For one-shot commands, start the backend first. The interactive shell manages
+the default Ollama endpoint. Quitting stops a server it started, which can
+interrupt other clients.
 
-### Less frequent actions
+## Inside the shell
 
-- `/model info [probe]` shows or refreshes the local model profile.
-- `/model think on|off` controls reasoning. `/model think show|hide` controls its display.
-- `/model cloud setup` configures OpenRouter. Cloud sessions hide local setup and management actions. Select a local model to use them again.
-- `/tools mcp` lists configured servers. Use `/tools mcp tools NAME` or `/tools mcp restart NAME` when needed.
-- `/trace ID --prompt N` shows the prompt at step N. `/trace ID --full` expands the timeline.
+Type `/` to browse, Tab to complete, `@` for files and Ctrl+J for a newline.
+Esc stops a task. Use `/exit` or Ctrl+D at an empty prompt to quit.
 
-### Custom agents
+- `/code` switches to the coder. Search and read are automatic. Exact edits,
+  file creation and Bash commands ask first. “Always” applies to that tool
+  for the current run. File tools stay within the workspace. Bash and Python
+  run on the host and can reach outside it. Review commands before approval.
+- `/chat` returns to general tools. Check `/tools` when switching agents.
+  Chat can create and append files without confirmation. For a PDF, request
+  specific pages and citations. Extraction is local, up to five pages or
+  4,800 characters per call, with a 25 MB file limit and no OCR.
+- `/workspace NAME` selects a subfolder. `/workspace /` resets to the launch
+  workspace. Changing folders clears conversation context. `/clear` starts
+  fresh and `/resume list` shows saved chats.
+- `/model` selects a model. Try `/model info probe`, `/model think off` or
+  `/tools context` to inspect capabilities and estimated prompt size.
+  `/retry` repeats your last request. `/retry up` uses the next configured
+  model. Check existing changes before retrying.
 
-An agent is a YAML file: which model, what instructions, which tools, how careful to be.
+## How coding requests finish
+
+Direct requests such as “Fix the parser” and “Implement pagination” get a
+bounded reminder if the coder ends with a plan and no observed change.
+Questions, dry runs and read-only requests do not require edits. The intent
+check uses English wording and never grants permission. The agent can ask
+for clarification. A repeated missing replacement is skipped on the same
+file version. A corrected edit still goes through normal approval.
+
+## Check the work
+
+Use `/trace` or Ctrl+O for the latest turn. Inspect the last command, its
+output and whether a recognized check passed on the latest observed revision.
+The project check status appears in the terminal, trace and Python
+`result.checks`. A pass means a recognized command succeeded on the latest
+observed revision. A subsequent edit makes it unchecked. Unknown means
+workspace tracking was unavailable. A project check can miss regressions.
+Only the evaluation runner supplies a separate independent grade.
+
+A coder YAML can set `test_command: python3 -m unittest` to identify an
+exact check. Execution still requires consent. On failure, the coder uses
+diagnostics from test output and short excerpts from source it already saw.
+Values missing from the test output may remain unknown.
+
+Use `/trace list`, `/trace ID --prompt 3` or `/trace --compare ID` for project
+runs. `/trace export ID --step 3` creates a regression case. For one-shot runs
+use `kestrel trace last --json` or `kestrel trace RUN_A --compare RUN_B`.
+
+Treat prompts, traces, input history and exports as private even after
+redaction. Default project data lives under `~/.local/share/kestrel-live/projects/`
+and one-shot data under `~/.local/share/kestrel/`. Set `KESTREL_DATA_DIR`
+to override both. Interactive runs use a project subdirectory.
+
+## Optional cloud access
+
+From a local session, run `/model cloud setup`. Enter the key only at the
+masked prompt. Kestrel verifies it and uses the OS credential store.
+`OPENROUTER_API_KEY` takes precedence. Never paste keys into chat.
+
+Keep credentials outside the workspace. Git ignore rules do not prevent
+file tools from reading a path. Log redaction does not filter model input.
+
+Choose a model with `/model search qwen`. **Continue here** can send previous
+messages and tool results to OpenRouter. **Separate chat** excludes earlier
+messages and cannot be resumed as a cloud session. Either mode can send
+instructions, file contents and command output if tools are enabled.
+Choose no tools to limit access. Paid models may charge per turn.
+
+From local chat, `/model up` requests the next model once. Use `/model cloud off`
+to disable session escalation. `/model cloud forget` removes the saved key
+and model without revoking the key or changing environment variables.
+
+## Configure an agent
+
+Set `default_model`, `default_provider` or an absolute `workspace` in
+`~/.config/kestrel/config.toml` (Windows uses `%APPDATA%/kestrel/config.toml`).
+`KESTREL_CONFIG` selects another file. Save this example as `reader.yaml`
+and run `kestrel run "List files" --agent ./reader.yaml -m qwen3:8b`.
 
 ```yaml
-name: counter
-description: Counts lines in files and writes a short report.
-system: |
-  You count lines in files and write short, accurate reports.
-tools: [list_dir, read_file, write_file]
+name: reader
+system: Inspect the requested files and cite their paths.
+tools: [list_dir, search_files, read_file]
 ```
 
-Agents are found in `agents/` in the project, then `~/.config/kestrel/agents/`, then the built-in ones. Optional settings live in `~/.config/kestrel/config.toml` (default model, default backend, extra backends, the workspace folder). API keys never go in that file, only the name of the environment variable holding them.
+Install named agents in `agents/` beside the config file. In an editable
+install the Kestrel checkout's own `agents/` takes precedence. Built-ins
+come last. Define external MCP servers in [configuration](../src/kestrel/core/config.py)
+and select tools in the [agent YAML](../src/kestrel/agents/schema.py).
+Inspect configured servers with `/tools mcp`. External tools have their own
+access boundaries.
 
-For automation, `kestrel run "task" --agent NAME` keeps using the configured workspace.
-Use `kestrel trace last` for those runs and `/trace` inside the shell for interactive
-project runs. `kestrel ask "..."` sends one message without tools. `kestrel doctor`
-checks running backends.
+## Python API
 
-### Coding mode
-
-Start `kestrel code` or switch with `/code`. The built-in coder uses five tools.
-
-| Tool | Purpose | Default approval |
-| --- | --- | --- |
-| `search_files` | Locate text in the project | Automatic |
-| `read_file` | Read numbered lines | Automatic |
-| `edit_file` | Replace a unique block in a file already read | Confirm |
-| `write_file` | Create files | Confirm |
-| `run_shell` | Run tests, Git and project commands | Confirm |
-
-Bash must be on PATH for commands. Each command starts in the project folder
-with a fresh shell, a timeout and capped output. The shell can access paths
-outside the workspace. An optional `test_command` identifies the exact check
-to run after edits. Use `/chat` for general file and PDF tools.
-
-### OpenRouter setup and chat
-
-1. Start `kestrel` and type `/model cloud setup`. Wait for the masked prompt before pasting your [OpenRouter key](https://openrouter.ai/settings/keys). Kestrel verifies a new key and saves it in the OS credential store (Keychain on macOS). If the store is unavailable, setup stops. You can also supply `OPENROUTER_API_KEY` in the environment, which takes precedence on launch.
-2. Pick a tool-capable model. Free choices appear first. Kestrel remembers the model across projects and enables escalation for this session. Use `/model search free`, `/model search paid` or `/model search qwen` to change it. Prices are token estimates with 500 output tokens and exclude additional charges.
-3. Enter `/model`, select a cloud model and choose **Continue here** to keep the current conversation or **Separate chat** to leave earlier messages on your machine. Both options offer the active agent's tools or no tools. Continuing sends prior messages and tool results that fit the model's context window to OpenRouter. **Agent instructions, file contents and command output may be sent automatically when tools are enabled.** Paid models can charge for each turn.
-4. Switch between `/code` and `/chat` without changing models. Use `/tools` to check permissions. If you chose no tools, Kestrel asks before enabling them. Pick a local model in `/model` to switch back. Shared conversations keep both models' replies and resume locally. Separate cloud chats leave your original session unchanged and cannot be resumed. Input history and run logs remain local.
-
-Use **`/model`** to switch mid-conversation. The interactive picker reads the current local backend and OpenRouter’s public tool-capable model list. Browsing sends no messages or key. Confirm a cloud selection to share conversation context. For direct switches use `/model openrouter:vendor/model` or `/model local:qwen3:8b`. From a separate cloud chat, selecting a local model continues that thread locally in its own saved session. Choose **Return to previous chat** in `/model` to restore the original thread.
-
-On later launches, use `/model` directly. For occasional coding help, use `/model up` for the next message or `/retry up` for the previous one. Use `/model cloud on` to restore the saved model for escalation and `/model cloud off` to disable session escalation. The saved preference alone never starts cloud chat. Use `/model cloud key` to replace the key or `/model cloud forget` to remove the saved key and model. This leaves environment variables and the key at OpenRouter unchanged.
-
-### Reading PDFs
-
-Ask the default agent (`/chat`) to summarize a local PDF, for example
-`Summarize problem statement 1 and cite the pages.` The `read_pdf` tool uses
-pypdf locally and labels each page. It accepts PDFs up to 25 MB and returns up
-to five pages or 4,800 characters per call, with instructions for continuing.
-Image-only pages need OCR. Kestrel does not perform OCR. As with other files,
-the selected model receives the extracted text and the run log records it.
-
-## Compare saved runs
-
-Use `/trace list` to find a run ID, then `/trace --compare ID` to compare the latest
-run with it. Changed settings and totals are highlighted. The first difference
-points to a field such as `Step 2 tool_result.content`. Inspect the next prompt
-with `/trace ID --prompt 3` to see how the result affected the model.
-
-From a terminal, the same logs work offline.
-
-```sh
-kestrel trace --list
-kestrel trace last --json
-kestrel trace last --prompt 1
-kestrel trace RUN_A --compare RUN_B --json
-```
-
-Replace RUN_A and RUN_B with IDs or unique prefixes. JSON summaries omit prompt
-and reply text. Treat full traces and prompts as private. A final answer means
-the agent stopped normally. It doesn't establish that the task was solved.
-
-## Run from Python
-
-With your local backend running and the model installed, run this from a project directory.
+With a local server running, use an existing project folder.
 
 ```python
 import asyncio
 import kestrel
 
 result = asyncio.run(kestrel.run(
-    task="Find the test for the mean function and explain what it checks.",
+    task="Find the test for mean and explain it.",
     workspace=".",
     model="qwen3:8b",
     agent="default",
 ))
-print(result.answer)
-print(result.run_id, result.stopped_reason, result.steps)
+print(result.answer, result.run_id, result.stopped_reason, result.steps)
 ```
 
-Inside an async function, use `await kestrel.run(...)`. Each call starts a fresh conversation
-with one local model. The backend must already be running. Remote providers and MCP agents
-are available in the CLI only. The Python API declines actions requiring approval, including
-all coder shell commands, unless you pass an async `confirm(call, spec)` callback
-returning `"yes"`, `"no"` or `"always"` (for that tool during this run).
-An optional synchronous `on_event(event)` receives live events **before redaction**.
-Use the redacted run log for inspection. See the [runtime walkthrough](diagrams/agent-loop.md).
+Each call starts fresh. Remote providers and MCP agents require the CLI.
+The API declines actions requiring approval unless an async
+`confirm(call, spec)` returns `"yes"` or `"always"`. Return `"no"` to deny.
+Use `require_edit=True` for repair tasks. A synchronous `on_event(event)`
+callback receives data before log redaction.

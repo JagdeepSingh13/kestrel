@@ -383,7 +383,7 @@ def _agent_rungs(
 def eval_coding(
     model: str = typer.Option("qwen3:8b", "--model", "-m"),
     task: str | None = typer.Option(None, help="Run one task by ID."),
-    variant: Literal["bash", "kestrel", "coder"] | None = typer.Option(
+    variant: Literal["bash", "kestrel", "coder", "production"] | None = typer.Option(
         None, "--variant", help="Run only one approach."
     ),
     suite: Literal["smoke", "repo", "extended", "holdout"] = typer.Option(
@@ -391,6 +391,14 @@ def eval_coding(
     ),
     across_models: bool = typer.Option(
         False, "--across-models", help="Allow different models with the same harness and tasks."
+    ),
+    require_edit: bool = typer.Option(
+        False,
+        "--require-edit",
+        help="Experiment with the existing edit requirement on production trials.",
+    ),
+    reverse: bool = typer.Option(
+        False, "--reverse", help="Start paired runs with production instead of structured tools."
     ),
     shell_comparison: bool = typer.Option(False, "--shell-comparison", hidden=True),
     list_tasks: bool = typer.Option(False, "--list", help="List tasks without loading a model."),
@@ -404,7 +412,7 @@ def eval_coding(
     """Compare local coding agents. Repository suites require Docker."""
     from kestrel.cli.project import local_models
     from kestrel_evals import reporting
-    from kestrel_evals.runner import BACKEND, Report, Trial, evaluate, selection
+    from kestrel_evals.runner import BACKEND, REPO_VARIANTS, Report, Trial, evaluate, selection
 
     def progress(row: Trial) -> None:
         typer.echo(reporting.detail(row))
@@ -412,6 +420,12 @@ def eval_coding(
     try:
         if across_models and not compare:
             raise ValueError("--across-models requires --compare.")
+        if require_edit and (
+            report_path or suite == "smoke" or variant not in (None, "production")
+        ):
+            raise ValueError("--require-edit needs a live production trial.")
+        if reverse and (variant or suite == "smoke" or report_path):
+            raise ValueError("--reverse requires a paired repository run.")
         if shell_comparison and suite == "smoke":
             raise ValueError("Shell comparisons require repository tasks.")
         previous = Report.model_validate_json(compare.read_bytes()) if compare else None
@@ -435,7 +449,12 @@ def eval_coding(
                         progress,
                         task,
                         suite=suite,
-                        variants=(variant,) if variant else None,
+                        require_edit=require_edit,
+                        variants=(variant,)
+                        if variant
+                        else REPO_VARIANTS[::-1]
+                        if reverse
+                        else None,
                     )
                 )
         for line in reporting.summary(report):

@@ -288,3 +288,101 @@ async def test_historical_approaches_are_read_only(legacy: runner.Variant) -> No
     assert runner.Report.model_validate_json(report.model_dump_json()).variants == (legacy,)
     with pytest.raises(RuntimeError, match="Legacy baselines"):
         await runner.evaluate("test", lambda row: None, suite="repo", variants=(legacy,))
+
+
+async def test_production_uses_shipped_tools_and_isolated_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from kestrel.tools.builtin import BUILTIN_TOOLS
+    from kestrel_evals.repositories import Repo, repositories
+
+    task = repositories()[0]
+    observed: list[str] = []
+
+    async def worker(payload: str, *, worker_name: str, image: str) -> str:
+        sources, command = json.loads(payload)
+        observed.append(command)
+        assert worker_name == "bash_worker.txt" and image == runner.shell_eval.IMAGE
+        assert "run_tests" not in sources["README.md"]
+        return json.dumps([0, "checked", sources])
+
+    async def grade(repo: Repo, root: Path, *, hidden: bool = False) -> str:
+        assert hidden
+        return "public failure"
+
+    monkeypatch.setattr(runner.sandbox, "run", worker)
+    monkeypatch.setattr(runner, "grade", grade)
+    fake = FakeProvider(
+        [
+            FakeProvider.tool_call("run_shell", {"command": runner.shell_eval.CHECK, "seconds": 3}),
+            FakeProvider.text("Done."),
+            FakeProvider.text("Which input should I handle?"),
+        ]
+    )
+    install_backend(monkeypatch, tmp_path, fake)
+    row = await runner.trial(task, "production", Profile(backend="local", model="test"))
+    shipped = runner.production_agent()
+    assert fake.calls[0].tools == [BUILTIN_TOOLS[n].spec for n in shipped.tools]
+    assert shipped.system and shipped.system.strip() in str(fake.calls[0].messages[0].content)
+    assert "run_tests" not in str(fake.calls[0].messages)
+    assert observed == ["set -o pipefail\n" + runner.shell_eval.CHECK]
+    assert "exit code 0" in str(fake.calls[1].messages[-1].content)
+    assert row.checks == "passed" and row.verdict == "public failure"
+    assert row.approvals == 1 and row.nudges == 1 and row.steps == 3
+
+
+def test_container_paths_share_the_file_tool_workspace(tmp_path: Path) -> None:
+    from kestrel.safety.paths import PathNotAllowedError
+
+    folder = runner.shell_eval.ContainerWorkspace.open(tmp_path / "fixture")
+    assert folder.resolve("/work") == folder.root
+    assert folder.resolve("/work/test_project.py") == folder.resolve("test_project.py")
+    with pytest.raises(PathNotAllowedError):
+        folder.resolve("/work/../outside")
+
+
+async def test_production_requires_fresh_check_after_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kestrel_evals.repositories import Repo, repositories
+
+    async def grade(repo: Repo, root: Path, *, hidden: bool = False) -> str:
+        assert hidden
+        return "passed" if "tag.strip()" in (root / "teams.py").read_text() else "public failure"
+
+    monkeypatch.setattr(runner, "grade", grade)
+    call = FakeProvider.tool_call
+    fake = FakeProvider(
+        [
+            FakeProvider.text("I'll fix the routing."),
+            call("read_file", {"path": "teams.py"}, call_id="1"),
+            call(
+                "edit_file",
+                {
+                    "path": "teams.py",
+                    "old_text": "get(tag,",
+                    "new_text": "get(tag.strip().lower(),",
+                },
+                call_id="2",
+            ),
+            FakeProvider.text("Edited teams.py."),
+            call("run_shell", {"command": runner.shell_eval.CHECK}, call_id="3"),
+            FakeProvider.text("Public checks passed."),
+        ]
+    )
+    install_backend(monkeypatch, tmp_path, fake)
+
+    async def worker(payload: str, *, worker_name: str, image: str) -> str:
+        import json
+
+        return json.dumps([0, "", json.loads(payload)[0]])
+
+    monkeypatch.setattr(runner.sandbox, "run", worker)
+    trial = await runner.trial(
+        repositories()[0], "production", Profile(backend="local", model="test")
+    )
+    assert "No workspace edit observed" in str(fake.calls[1].messages[-1])
+    assert trial.verdict == "passed" and trial.nudges == 2 and trial.approvals == 2
+    assert trial.checks == "passed"

@@ -1,11 +1,15 @@
 """One isolated Bash action with bounded workspace synchronization."""
 
+import asyncio
 import json
 import shlex
+from dataclasses import replace
 from pathlib import Path
 
 from pydantic import RootModel, ValidationError
 
+from kestrel.safety.paths import Workspace
+from kestrel.tools.process import run_shell
 from kestrel.tools.registry import OutsideError, Tool, tool
 
 from . import sandbox
@@ -46,13 +50,16 @@ class Reply(RootModel[tuple[int, str, dict[str, str]]]):
     pass
 
 
-def shell_tool(task: Repo, root: Path, *, patches: bool = False) -> Tool:
+def shell_tool(task: Repo, root: Path, *, patches: bool = False, production: bool = False) -> Tool:
     """Expose Bash without binding the host directory into the container."""
     names = task.workspace()
 
     @tool(timeout=20)
     async def bash(command: str) -> str:
         """Run Bash in the project. Existing project files persist between commands."""
+        return await execute(command)
+
+    async def execute(command: str) -> str:
         sources = {name: (root / name).read_text("utf8") for name in names}
         if patches:
             command = with_patch(command, "/usr/local/bin/python3")
@@ -70,8 +77,57 @@ def shell_tool(task: Repo, root: Path, *, patches: bool = False) -> Tool:
         for name, text in updates.items():
             if text != sources[name]:
                 (root / name).write_text(text, encoding="utf8")
+        if production:
+            observation = f"exit code {status}\n{observation}".rstrip()
+            if status:
+                raise OutsideError(observation)
+            return observation
         if status:
             raise OutsideError(f"Exit {status}: {observation}")
         return observation or "Exit 0"
 
-    return bash
+    if not production:
+        return bash
+
+    async def isolated(command: str, seconds: int) -> str:
+        async with asyncio.timeout(seconds):
+            return await execute("set -o pipefail\n" + command)
+
+    return replace(run_shell, fn=isolated, wants_context=False)
+
+
+class ProductionRepo(Repo):
+    """Point the fixture at the available shell check without changing grading."""
+
+    @property
+    def instruction(self) -> str:
+        return super().instruction.replace(
+            "Use run_tests for public checks.", f"Run public checks with {CHECK}."
+        )
+
+    def workspace(self) -> dict[str, str]:
+        workspace = super().workspace()
+        workspace["README.md"] = f"Run public checks with {CHECK}\n"
+        # Evaluate each expression once, including stateful calls such as cache.
+        tests = workspace["test_project.py"]
+        for case in [*self.regression, *self.public]:
+            target = case.target
+            expression = f"{target}({', '.join(map(repr, case.args))})"
+            tests = tests.replace(
+                f"    assert {case.example()}\n",
+                f"    actual = {expression}\n"
+                f"    expected = {case.expected!r}\n"
+                f'    assert actual == expected, f"{target}: '
+                'expected {expected!r}, got {actual!r}"\n',
+            )
+        workspace["test_project.py"] = tests
+        return workspace
+
+
+class ContainerWorkspace(Workspace):
+    """Resolve absolute paths from container tracebacks inside the same fixture."""
+
+    def resolve(self, path: str) -> Path:
+        if path == "/work" or path.startswith("/work/"):
+            path = "." + path[len("/work") :]
+        return super().resolve(path)

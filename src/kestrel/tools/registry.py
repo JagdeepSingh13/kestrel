@@ -48,6 +48,10 @@ class ToolContext:
     search results (a model cannot smuggle data out through a URL it made up)."""
     window: int = 16_384
     """The model's context window, so a tool can size what it sends to `complete`."""
+    missed_edits: set[tuple[Path, FileStamp, str]] = field(
+        default_factory=set[tuple[Path, FileStamp, str]]
+    )
+    """Failed exact matches for this run, invalidated by file changes."""
     web: Web = field(default_factory=Web)
     """How tools reach the web (tests swap the network)."""
 
@@ -162,6 +166,8 @@ class ToolRegistry:
         try:
             args = found.arguments.model_validate(call.arguments)
             problem = found.precheck(self.context, args)
+        except UnchangedEditError as exc:
+            return _error(call, str(exc)).model_copy(update={"unchanged": True})
         except (ValidationError, PathNotAllowedError, OSError, RuntimeError):
             return None  # odd path or race: let execute report it
         return None if problem is None else _error(call, problem)
