@@ -31,11 +31,12 @@ from kestrel.core.types import (
 from kestrel.ladder import Approve, CloudView, LoadProfile, ModelLadder, OpenProvider, RungSpec
 from kestrel.providers.factory import open_provider as default_provider
 from kestrel.providers.profiles import Profile, ProfileCache, cache_path, probe
+from kestrel.reliability.edits import FileEvidence
+from kestrel.reliability.progress import Progress, snapshot
 from kestrel.safety.paths import Workspace
 from kestrel.safety.permissions import Confirm, Permissions
 from kestrel.safety.redact import Redactor
 from kestrel.tools.builtin import BUILTIN_TOOLS
-from kestrel.tools.checks import find_test_command, run_tests_with
 from kestrel.tools.registry import FileStamp, Tool, ToolContext, ToolRegistry
 from kestrel.tools.research import urls_in
 
@@ -130,7 +131,6 @@ async def execute(
     ask: Callable[[str], Awaitable[str]] | None = None,
     on_event: Callable[[Event], None] | None = None,
     warn: Callable[[str], None] = lambda _: None,
-    coding_last_turn: bool | None = None,
     extra_tools: Callable[[EventBus], list[Tool] | None] | None = None,
     conversation: ContextManager | None = None,
     think: bool | None = False,
@@ -140,6 +140,8 @@ async def execute(
     cloud: bool = False,
     cloud_chat: bool = False,
     session_id: str | None = None,
+    progress: Progress | None = None,
+    shell_root: str | None = None,
 ) -> RunResult | None:
     """Own the log and the lifetime of one turn, including cancellation and rollback."""
     allow_cloud = agent.allow_cloud or cloud
@@ -166,7 +168,7 @@ async def execute(
         if extra is None:
             return None
         tools = ToolRegistry(
-            [*(_builtin(name, agent, workspace) for name in agent.tools), *extra],
+            [*(BUILTIN_TOOLS[name] for name in agent.tools), *extra],
             ToolContext(
                 workspace=workspace,
                 env=env,
@@ -179,6 +181,8 @@ async def execute(
         )
         context = conversation or ContextManager(None)
         notes = [today_note(date.today())]
+        if agent.test_command:
+            notes.append(f"Project test command: {agent.test_command}")
         if extra and agent.mcp:
             notes.append(outside_paths_note(workspace.root))
         context.system_prompt = "\n\n".join(
@@ -243,9 +247,12 @@ async def execute(
                 result = await run_agent(
                     task,
                     ladder=ladder,
-                    coding_last_turn=agent.name == "coder"
-                    if coding_last_turn is None
-                    else coding_last_turn,
+                    progress=progress
+                    or (
+                        Progress.coder(task, agent.test_command) if agent.name == "coder" else None
+                    ),
+                    snapshot=lambda: snapshot(workspace.root),
+                    evidence=FileEvidence(workspace.root, shell_root),
                     labels={
                         "agent": agent.name,
                         "base_model_digest": profile.digest,
@@ -300,14 +307,6 @@ def today_note(today: date) -> str:
         f"Today is {today:%A}, {today.isoformat()}. Your training data is older than this: "
         "when a year or date is needed and the user gave none, use today's, and say so."
     )
-
-
-def _builtin(name: str, agent: AgentConfig, workspace: Workspace) -> Tool:
-    """A built-in tool for this run; `run_tests` gets its command now, so the confirm
-    prompt and the model both see what it runs."""
-    if name == "run_tests":
-        return run_tests_with(find_test_command(workspace.root, agent.test_command), workspace.root)
-    return BUILTIN_TOOLS[name]
 
 
 def outside_paths_note(root: Path) -> str:

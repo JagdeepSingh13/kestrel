@@ -14,6 +14,7 @@ import asyncio
 import codecs
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from typing import Annotated
 from pydantic import Field
 
 from kestrel.safety.redact import SECRET_NAME_PARTS
-from kestrel.tools.registry import ToolContext, ToolError, tool
+from kestrel.tools.registry import OutsideError, ToolContext, ToolError, tool
 
 MAX_OUTPUT_BYTES = 20_000
 """Kept per call: the first and the last half of this."""
@@ -58,8 +59,14 @@ async def run_shell(
         int, Field(ge=1, le=MAX_SECONDS, description="Time limit; it is stopped after this.")
     ] = DEFAULT_SECONDS,
 ) -> str:
-    """Run a shell command in the workspace folder. Returns the exit code and output."""
-    return await _run(command, None, ctx, seconds)
+    """Run a Bash command in the workspace. Each call starts a fresh shell. Returns
+    the exit code and output; nonzero exits are errors. Commands require approval."""
+    bash = shutil.which("bash", path=ctx.env.get("PATH"))
+    if bash is None:
+        raise ToolError("Bash is required for run_shell; install it and add it to PATH.")
+    return await _run(
+        [bash, "--noprofile", "--norc", "-o", "pipefail", "-c", command], ctx, seconds
+    )
 
 
 @tool(
@@ -84,27 +91,30 @@ async def python_exec(
     script.write_text(code, encoding="utf-8")
     try:
         # -I: isolated mode; ignores PYTHON* variables and the user's site-packages.
-        return await _run(None, [sys.executable, "-I", str(script)], ctx, seconds)
+        return await _run([sys.executable, "-I", str(script)], ctx, seconds)
     finally:
         script.unlink(missing_ok=True)
 
 
-async def _run(command: str | None, argv: list[str] | None, ctx: ToolContext, seconds: int) -> str:
-    code, text = await run_process(
-        command, argv, cwd=ctx.workspace.root, env=safe_env(ctx.env), seconds=seconds
-    )
-    return f"exit code {code}\n{text}".rstrip()
+async def _run(argv: list[str], ctx: ToolContext, seconds: int) -> str:
+    env = safe_env(ctx.env)
+    for name in ("BASH_ENV", "ENV"):
+        env.pop(name, None)
+    code, text = await run_process(argv, cwd=ctx.workspace.root, env=env, seconds=seconds)
+    output = f"exit code {code}\n{text}".rstrip()
+    if code:
+        raise OutsideError(output)
+    return output
 
 
 async def run_process(
-    command: str | None,
-    argv: list[str] | None,
+    argv: list[str],
     *,
     cwd: Path,
     env: Mapping[str, str],
     seconds: int,
 ) -> tuple[int, str]:
-    """Run a shell `command` or an `argv` list in its own process group: the exit code and
+    """Run an `argv` list in its own process group: the exit code and
     the output (capped: its start and end), killed after `seconds` (`ToolError`).
     `env` is passed as given: remove secrets first (`safe_env`)."""
     common: dict[str, object] = {
@@ -118,11 +128,7 @@ async def run_process(
         common["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         common["start_new_session"] = True  # own process group, so we can kill children too
-    if command is not None:
-        proc = await asyncio.create_subprocess_shell(command, **common)  # type: ignore[arg-type]
-    else:
-        assert argv is not None
-        proc = await asyncio.create_subprocess_exec(*argv, **common)  # type: ignore[arg-type]
+    proc = await asyncio.create_subprocess_exec(*argv, **common)  # type: ignore[arg-type]
 
     assert proc.stdout is not None
     try:
@@ -141,9 +147,10 @@ async def run_process(
                 _kill(proc)  # endless output: stop it rather than read forever
             await proc.wait()
     except TimeoutError:
+        raise ToolError(f"stopped after {seconds}s (time limit)") from None
+    finally:
         _kill(proc)
         await proc.wait()
-        raise ToolError(f"stopped after {seconds}s (time limit)") from None
     if total <= len(head) + len(tail):
         text = (head + tail).decode("utf-8", errors="replace")  # nothing cut
     else:
@@ -159,15 +166,16 @@ async def run_process(
 
 def _kill(proc: asyncio.subprocess.Process) -> None:
     """Kill the process and everything it started."""
-    if proc.returncode is not None:
-        return
     if os.name == "nt":
+        if proc.returncode is not None:
+            return
         subprocess.run(
             ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
             capture_output=True,
             check=False,
         )
     else:
+        # Children can outlive the group leader and keep its output pipe open.
         # Already gone: ProcessLookupError, or on macOS EPERM when the group's leader has
         # exited but not been reaped yet. Either way there is nothing left to stop.
         with contextlib.suppress(ProcessLookupError, PermissionError):

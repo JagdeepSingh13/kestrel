@@ -115,6 +115,14 @@ class CliFrontend:
                 self.stop()
                 self._before_nudge = None  # it went on to act: a later answer is new
                 name, args = _str(data.get("name")), data.get("arguments")
+                if name == "run_shell":
+                    err_console.print(
+                        Text.assemble(
+                            (f"{event.step:02}  ", "dim"), ("$ ", "cyan bold"), describe_args(args)
+                        )
+                    )
+                    self._spin("Running Bash")
+                    return
                 err_console.print(
                     Text.assemble(
                         ("⏺ ", "bright_yellow"),
@@ -127,6 +135,10 @@ class CliFrontend:
             case EventType.tool_result:
                 self.stop()
                 summary = summarize_result(data.get("content"))
+                if data.get("name") == "run_shell":
+                    summary = shell_summary(_str(data.get("content")), _int(data.get("ms")))
+                if data.get("cached"):
+                    summary = "Unchanged · reused previous read"
                 style = "bright_red" if data.get("is_error") else "green"
                 err_console.print(_under(summary, style), highlight=False)
             case EventType.repair:
@@ -139,6 +151,9 @@ class CliFrontend:
                 self._stop_spinner()
                 self._before_nudge = self._reply
                 why = {
+                    "no_change": "No edit observed",
+                    "failed_check": "Checks still failing",
+                    "verify": "Latest edit needs verification",
                     "empty": "Empty reply",
                     "after_failure": "Tool failed and the model stopped",
                     "promise": "Action announced without a tool call",
@@ -381,6 +396,18 @@ def describe_args(arguments: JSONValue) -> str:
     return text if len(text) <= ARG_CHARS else text[:ARG_CHARS] + "…"
 
 
+def shell_summary(content: str, ms: int) -> str:
+    """Keep the last diagnostic visible even for long test runs."""
+    status, _, output = content.removeprefix("ERROR: ").partition("\n")
+    if not status.startswith("exit code "):
+        return summarize_result(content)
+    lines = output.strip().splitlines()
+    detail = lines[-1].strip()[:42] if lines else ""
+    if len(lines) > 1:
+        detail = f"{len(lines)} lines · {detail}"
+    return " · ".join(filter(None, (status, detail, f"{ms}ms")))
+
+
 def summarize_result(content: JSONValue) -> str:
     """First few lines of a tool result, and how many more there are."""
     text = content if isinstance(content, str) else json.dumps(content)
@@ -417,9 +444,6 @@ def describe_web(data: JSONObject) -> str:
 def confirm_preview(call: ToolCall, spec: ToolSpec | None = None) -> RenderableType:
     """Exactly what will run: the command, the code, or the file about to be written."""
     args = call.arguments
-    if call.name == "run_tests" and spec is not None and " Runs: " in spec.description:
-        command = spec.description.rsplit(" Runs: ", 1)[1]
-        return Syntax(_clip(command), "bash", theme="ansi_dark", background_color="default")
     question = args.get("question")
     if call.name == "research" and isinstance(question, str):
         return Text.assemble(
@@ -429,7 +453,7 @@ def confirm_preview(call: ToolCall, spec: ToolSpec | None = None) -> RenderableT
     if isinstance(code, str):
         return Syntax(_clip(code), "python", theme="ansi_dark", background_color="default")
     if isinstance(command, str):
-        return Syntax(_clip(command), "bash", theme="ansi_dark", background_color="default")
+        return Syntax(command, "bash", theme="ansi_dark", background_color="default")
     old, new = args.get("old_text"), args.get("new_text")
     if isinstance(path, str) and isinstance(old, str) and isinstance(new, str):
         removed = Text("\n".join(f"- {line}" for line in _clip(old).splitlines()), style="red")

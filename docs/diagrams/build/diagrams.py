@@ -1206,58 +1206,47 @@ def sessions_mcp() -> Diagram:
 
 
 def coder() -> Diagram:
-    """M5.5: the coder agent, its repo folder and its tools ."""
+    """The shell-only coder: one command, approval, execution and feedback."""
     d = Diagram("coder", clean=True)
-    d.text(0, -70, "The coder agent", size=34, color="#1e1e1e")
+    d.text(0, -70, "One tool for coding", size=34, color="#1e1e1e")
     d.card(
-        "repo",
+        "model",
         0,
         0,
-        340,
-        220,
-        "Your repo",
-        "Run kestrel code in the\nproject folder. File tools\nuse paths relative to\nthat folder.",
+        280,
+        240,
+        "1. Model",
+        "Read the task and results.\nChoose the next command\nto inspect, edit or test.\nAnswer when finished.",
     )
     d.card(
-        "agent",
-        440,
+        "approval",
+        320,
         0,
-        340,
-        220,
-        "Coder agent",
-        "map, read, edit, test,\nread failures, fix; done\nwhen the tests pass or\nthe steps run out",
+        280,
+        240,
+        "2. Approval",
+        "Show the exact command.\nAsk before execution.\nA denial is returned\nto the model.",
     )
     d.card(
-        "tools",
-        880,
+        "bash",
+        640,
         0,
-        340,
-        220,
-        "Code tools",
-        "repo map (outline that fits\nthe window); git status and\ndiff, read-only; edits ask\nfirst, as now",
+        280,
+        240,
+        "3. Bash",
+        "Start in the project.\nRun with time and output\nlimits. Return the exit\ncode and observed output.",
     )
-    d.card(
-        "tests",
-        440,
-        330,
-        340,
-        220,
-        "Test runner",
-        "command from the agent\nfile, or Python found on its\nown; asks first; the model\nsees only the failures",
+    d.arrow("model", "approval", "")
+    d.arrow("approval", "bash", "")
+    d.text(
+        0,
+        280,
+        "Repeat with the result. Keep a log. Stop on a final answer or a hard budget.",
+        size=20,
     )
-    d.card(
-        "log",
-        880,
-        330,
-        340,
-        220,
-        "Run log",
-        "every edit and the full\ntest output are kept, so\nthe short version can be\nchecked against it",
+    d.text(
+        0, 318, "Every call starts a fresh shell. The project folder is not an OS sandbox.", size=20
     )
-    d.arrow("repo", "agent", "jail")
-    d.arrow("agent", "tools", "calls")
-    d.arrow("agent", "tests", "run tests")
-    d.arrow("tests", "log", "raw output")
     return d
 
 

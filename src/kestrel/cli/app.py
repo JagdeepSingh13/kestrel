@@ -406,11 +406,9 @@ def eval_coding(
     model: str = typer.Option("qwen3:8b", "--model", "-m"),
     task: str | None = typer.Option(None, help="Run one task by ID."),
     suite: Literal["smoke", "repo", "holdout"] = typer.Option(
-        "smoke", help="Five smoke, three repo or two reserved tasks."
+        "repo", help="Five smoke, three repo or two reserved tasks."
     ),
-    shell_comparison: bool = typer.Option(
-        False, "--shell-comparison", help="Compare Bash, hybrid and Kestrel on repository tasks."
-    ),
+    shell_comparison: bool = typer.Option(False, "--shell-comparison", hidden=True),
     list_tasks: bool = typer.Option(False, "--list", help="List tasks without loading a model."),
     report_path: Annotated[
         Path | None, typer.Option("--report", help="Read a saved JSON report offline.")
@@ -421,13 +419,15 @@ def eval_coding(
 ) -> None:
     """Compare local coding agents. Repository suites require Docker."""
     from kestrel.cli.project import local_models
-    from kestrel.evaluation import reporting
-    from kestrel.evaluation.runner import BACKEND, Report, Trial, evaluate, selection
+    from kestrel_evals import reporting
+    from kestrel_evals.runner import BACKEND, Report, Trial, evaluate, selection
 
     def progress(row: Trial) -> None:
         typer.echo(reporting.detail(row))
 
     try:
+        if shell_comparison and suite == "smoke":
+            raise ValueError("Shell comparisons require repository tasks.")
         previous = Report.model_validate_json(compare.read_bytes()) if compare else None
         if report_path:
             report = Report.model_validate_json(report_path.read_bytes())
@@ -449,7 +449,6 @@ def eval_coding(
                         progress,
                         task,
                         suite=suite,
-                        variants=("bash", "hybrid", "kestrel") if shell_comparison else None,
                     )
                 )
         for line in reporting.summary(report):

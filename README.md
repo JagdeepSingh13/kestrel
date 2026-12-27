@@ -2,9 +2,16 @@
 
 [![CI](https://github.com/JagdeepSingh13/kestrel/actions/workflows/ci.yml/badge.svg)](https://github.com/JagdeepSingh13/kestrel/actions/workflows/ci.yml)
 
-**The agent harness that makes small local models work.**
+**A local-first coding agent harness for small language models.**
 
 A model can only think and decide. Kestrel is everything around it: what goes in, what it may do, what gets checked, and what gets recorded. It is built for 3B to 14B models on an ordinary 16GB laptop, works with any OpenAI-compatible backend (Ollama, LM Studio, llama.cpp, mlx-lm, vLLM), and defines agents as small YAML files instead of code.
+
+The coding agent has one tool, Bash. Kestrel asks before running commands,
+feeds results back to the model and can hand a stalled task to a stronger model.
+[Walk through a real repair and the step-up policy](docs/HARNESS.md) or
+[compare Plain Bash, Kestrel+tools and Kestrel+Bash](docs/EVALUATION.md#compare-bash-and-structured-editing).
+
+[See the M6 experiment, results and reproducible reports](evals/results/README.md).
 
 ## Quick start
 
@@ -58,8 +65,13 @@ See the [usage guide](docs/USAGE.md) for commands, cloud setup, PDFs, traces and
 ## How Kestrel works
 
 Kestrel gives the model workspace tools, checks permissions before actions, and records
-each turn for inspection. The coder can find code, edit files and run project checks.
+each turn for inspection. The coder uses one Bash tool to inspect code, edit files,
+run project tests and review diffs. Commands require approval and have time and output limits.
 Use `/trace` to see the calls and results behind a reply.
+
+![The shell-only coder](docs/diagrams/img/coder.svg)
+
+See the [coder walkthrough](docs/diagrams/coder.md) for execution details and migration notes.
 
 - [Architecture diagrams and walkthroughs](docs/diagrams/README.md)
 - [Design and milestone roadmap](docs/SPEC.md)

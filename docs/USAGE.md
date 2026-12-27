@@ -42,6 +42,21 @@ Use `kestrel trace last` for those runs and `/trace` inside the shell for intera
 project runs. `kestrel ask "..."` sends one message without tools. `kestrel doctor`
 checks running backends.
 
+### Coding with Bash
+
+`kestrel code` selects the coder with one tool, `run_shell`. It uses Bash to inspect,
+edit and test the project. Bash must be on PATH (including on Windows, for example
+through Git Bash). Every command asks for approval by default. Each call starts a
+fresh shell in the project folder; directory and environment changes do not persist.
+Commands have a timeout and capped output. Ctrl-C stops the running process group.
+The workspace is a working directory, not an OS sandbox.
+
+Custom agents using `repo_map`, `run_tests`, `git_status` or `git_diff` must replace
+those tools and their prompt instructions with `run_shell`. An optional `test_command`
+is now a prompt hint, not an automatically selected runner. General file/PDF tools
+remain available through `/chat`. Test results appear in command output and the final
+answer; Kestrel does not infer a passing test suite from an arbitrary successful command.
+
 ### OpenRouter setup and chat
 
 1. Start `kestrel` and type `/cloud setup`. Wait for the masked prompt before pasting your [OpenRouter key](https://openrouter.ai/settings/keys). Kestrel verifies a new key and saves it in the OS credential store (Keychain on macOS). If the store is unavailable, setup stops. You can also supply `OPENROUTER_API_KEY` in the environment, which takes precedence on launch.
@@ -55,7 +70,7 @@ On later launches, use `/model` directly. For occasional coding help, use `/up` 
 
 ### Reading PDFs
 
-Ask the default or coder agent to summarize a local PDF, for example
+Ask the default agent (`/chat`) to summarize a local PDF, for example
 `Summarize problem statement 1 and cite the pages.` The `read_pdf` tool uses
 pypdf locally and labels each page. It accepts PDFs up to 25 MB and returns up
 to five pages or 4,800 characters per call, with instructions for continuing.
@@ -94,7 +109,7 @@ result = asyncio.run(kestrel.run(
     task="Find the test for the mean function and explain what it checks.",
     workspace=".",
     model="qwen3:8b",
-    agent="coder",
+    agent="default",
 ))
 print(result.answer)
 print(result.run_id, result.stopped_reason, result.steps)
@@ -103,7 +118,7 @@ print(result.run_id, result.stopped_reason, result.steps)
 Inside an async function, use `await kestrel.run(...)`. Each call starts a fresh conversation
 with one local model. The backend must already be running. Remote providers and MCP agents
 are available in the CLI only. The Python API declines actions requiring approval, including
-file writes and test execution, unless you pass an async `confirm(call, spec)` callback
+all coder shell commands, unless you pass an async `confirm(call, spec)` callback
 returning `"yes"`, `"no"` or `"always"` (for that tool during this run).
 An optional synchronous `on_event(event)` receives live events **before redaction**.
 Use the redacted run log for inspection. See the [runtime walkthrough](diagrams/agent-loop.md).

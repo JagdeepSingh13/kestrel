@@ -6,7 +6,7 @@ The agent loop is the heart of the harness: ask the model, run the tools it asks
 
 ![One agent run: the loop, the window, and the checks before every tool](img/agent-run.svg)
 
-The loop only knows the `Provider`, `Toolbox` and `Frontend` protocols from `core/types.py`. It never imports a concrete provider or tool.
+The loop uses the provider, toolbox, permissions and ladder interfaces from `core/types.py`. It never imports a concrete provider or tool.
 
 ## From a task to a result
 
@@ -15,6 +15,9 @@ The loop only knows the `Provider`, `Toolbox` and `Frontend` protocols from `cor
 3. `ladder.ModelLadder` supplies the model for each step. The Python entry point pins one model. The CLI may configure more rungs.
 4. `core.loop.run_agent` checks tool permissions and budgets and returns a `RunResult`. For example, one directory listing followed by a final answer takes two steps.
 5. The runtime closes providers and the log. Failed turns roll back conversation history and remembered reads. File changes already made remain on disk.
+
+The loop treats tools uniformly. It does not identify test commands or maintain a
+passing-test flag. Test evidence stays in tool results, including failed Bash commands.
 
 ## One run
 

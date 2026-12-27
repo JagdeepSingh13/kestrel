@@ -30,7 +30,7 @@ build-backend = "hatchling.build"
 path = "src/kestrel/__about__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/kestrel"]
+packages = ["src/kestrel", "evals/kestrel_evals"]
 
 [dependency-groups]
 dev = [
@@ -44,7 +44,7 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "evals", "tests"]
 # Markdown code blocks in docs are sketches, not real code: don't lint or format them.
 extend-exclude = ["*.md"]
 
@@ -68,7 +68,8 @@ select = [
 "docs/diagrams/build/diagrams.py" = ["E501"]
 
 [tool.pyright]
-include = ["src", "tests"]
+extraPaths = ["src", "evals"]
+include = ["src", "evals", "tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 venvPath = "."

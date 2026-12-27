@@ -226,9 +226,10 @@ For every model response:
 6. Emit `repair` events for every fix so evals can measure how often each model needs help.
 
 ### 5.3 Loop + stall detection
-- Same tool + same args 3 times in a row: inject a "you are repeating yourself, change approach or give final answer" message.
-- 5 times: stop run with `stopped_reason="loop"`.
-- No progress (no new tool results) for N steps: same treatment.
+- Three consecutive identical calls with the same output and error status trigger a warning.
+- Four trigger a step-up request. If the ladder has no available model, the loop stops.
+- Five consecutive observations previously seen for the same calls also trigger a step-up.
+- Three consecutive tool failures can trigger escalation independently. Permission denials do not count.
 
 ### 5.4 Tool pruning (M7)
 If an agent has more than `max_tools_in_prompt` (default 8) tools, embed tool descriptions once and include only top-k relevant tools per step based on the latest user goal + last observation.
@@ -315,19 +316,16 @@ Decorator builds `ToolSpec` from signature + docstring (pydantic model from type
 | Tool | Milestone | Default permission | Notes |
 |---|---|---|---|
 | `read_file` | M3 | allow | jailed, size cap, text only. Directs PDF requests to `read_pdf` |
-| `read_pdf` | M5.6 | allow | default and coder. Local pypdf worker, workspace only, 25 MB input, 10 s timeout. One-based `start_page`, `max_pages` up to 5 and zero-based character `offset` within the first page. Returns 4,800 text characters at most, page labels and a continuation hint. No OCR or edit authorization. |
+| `read_pdf` | M5.6 | allow | default agent. Local pypdf worker, workspace only, 25 MB input, 10 s timeout. One-based `start_page`, `max_pages` up to 5 and zero-based character `offset` within the first page. Returns 4,800 text characters at most, page labels and a continuation hint. No OCR or edit authorization. |
 | `list_dir` | M3 | allow | jailed, depth limit |
 | `write_file` | M3 | allow (new file), confirm (overwrite) | jailed, no overwrite unless flag (gap 5); overwrite needs a fresh `read_file` first (M4.2); its "exists" error points to append_file and edit_file |
 | `search_files` | M4.2 | allow | literal, case-insensitive; `path:line: text`, 50 matches, skips binary, big files, symlinks and the usual noise folders |
 | `append_file` | M4.2 | allow | adds at the end on a new line, creates the file if missing; shows the last lines |
 | `edit_file` | M4.2 | confirm | needs a fresh `read_file` of the file first (checked before asking); replace one exact `old_text`; falls back to whole lines with `12| ` prefixes and trailing spaces ignored, only when that matches one place; shows the lines around the change |
-| `run_shell` | M3 | confirm | cwd = workspace, timeout, output cap |
+| `run_shell` | M3 | confirm | Bash on PATH, fresh shell per call, cwd = workspace, pipefail, timeout, output cap; nonzero exit is an untrusted error; cancellation kills the process group |
 | `python_exec` | M3 | confirm | subprocess with `-I`, timeout, temp dir in workspace |
 | `research` | M4.1 | confirm | one question in; DuckDuckGo search, the top 3 pages through the guarded fetch, a summary by the same model with [n] citations, sources listed by Kestrel; only opens search results and links the user typed; result untrusted |
 | `ask_user` | M3 | allow | lets agent ask a clarifying question via frontend |
-| `repo_map` | M5.5 | allow | outline of a folder in about 1,200 tokens: Python files through `ast` (top-level functions with argument names, classes with method names), others by name; plainer in steps when too long; `(syntax error line N)` for a file that does not parse |
-| `run_tests` | M5.5 | confirm | command from the agent's `test_command`, else the repo's `.venv` Python (or Kestrel's) with pytest or unittest, picked by reading files only; the confirm shows the command; the model gets counts, 3 failures and the rest by name (2,000 chars); a failed run is an untrusted error; event `test_run` has the full output |
-| `git_status`, `git_diff` | M5.5 | allow | read-only; fsmonitor, hooks, external diff, textconv and attribute filters off (git 2.40+); never climbs out of the workspace; `GIT_*` variables dropped |
 
 ### 8.4 MCP (M5)
 - Config lists MCP servers by name (`[mcp_servers.NAME]`: `command` + `args` for stdio, or `url`; `env_pass` names, `allow` list, `timeout`); agent files only name them (`mcp: {fs: [read_text_file], git: ["*"]}`).
@@ -386,7 +384,7 @@ Each milestone ends with: passing tests, ruff + pyright clean, README section up
 - **Plan (2026-11-12, from the kestrel-architect brief; owner decisions below), four pieces:**
   1. **Capture.** Providers never raise on a broken `arguments` string: `ToolCall` gains `arguments_text` (raw) and `arguments_error`. `model_request` events log the exact messages sent after trimming (side file when over 64KB), plus tool spec hash, mode and think setting. Failure corpus in `tests/fixtures/bad_outputs/` (one JSON file per case: source, tools, response, expected result) with one parametrized test. Shell `/report-failure [run] [--step N]` (run defaults to `last`; step defaults to the last replied step where something went wrong) writes a redacted case file to `<data dir>/reports/`; `/trace ID --prompt N` shows one step's prompt. A broken call sent back in history is wrapped as `{"invalid_arguments": "<raw text>"}`, because Ollama rejects invalid JSON there (checked live 2026-11-12). Every step logs its whole prompt, so logs grow with the square of the steps (about 1MB for a 15-step run at 16K); revisit with deltas if logs pass about 10MB.
   2. **Repair** (`reliability/repair.py`, pure function called by the loop between model and tools): find calls (native field, or ```json blocks, `<tool_call>` tags, bare JSON in the text), fix JSON (trailing commas, single quotes, missing brackets, arguments sent as a JSON string), fix tool names (case, `-`/`_`, edit distance 1 to 2 only when unique), check arguments with pydantic, unescape double-escaped text only in arguments a tool marks as text (`ToolSpec.text_args`; only when there is no real new line and 2 or more literal `\n`), one call per step (later calls dropped with a short note). Unusable call: corrective note with that tool's schema; `max_repairs` (default 2) unusable calls in a row, then a `stuck` event and `stopped_reason=loop`. Every fix is a `repair` event. Never repaired (would change a correct call's meaning): a cut-off string or number (`finish_reason=length` gets its own note), JSON words inside strings, escapes inside quoted strings or Windows paths, a fuzzy tool-name guess that leaves arguments unused, a call quoted inside a long answer. Text calls need an exact tool name (up to case and `-`/`_`). Corpus: 48 cases.
-  3. **Watchdog** (`reliability/watchdog.py`): `loop_warning` on 3 identical calls in a row or A,B,A,B; `stuck` on 4 identical calls, 5 steps in a row where a call repeats an earlier call and gets its earlier result (different calls with equal results are progress), 3 tool errors in a row, repairs exhausted, or a prompt that trimming could not fit with backend prompt tokens at 95% of the window (a final answer always counts). Warnings re-arm when the pattern stops; after a step-up the watchdog resets. M4 policy: warn message once, then stop with `stopped_reason=loop`; since M4.5 the run's ladder may step up instead. Thresholds are constants in code (agent-file settings dropped in the M4 cleanup).
+  3. **Watchdog** (`reliability/watchdog.py`): `loop_warning` on 3 identical calls and results in a row or A,B,A,B; `stuck` on 4 identical calls and results, 5 steps in a row where a call repeats an earlier call and gets its earlier result (different calls with equal results are progress), 3 tool errors in a row, repairs exhausted, or a prompt that trimming could not fit with backend prompt tokens at 95% of the window (a final answer always counts). Warnings re-arm when the pattern stops; after a step-up the watchdog resets. M4 policy: warn message once, then stop with `stopped_reason=loop`; since M4.5 the run's ladder may step up instead. Thresholds are constants in code (agent-file settings dropped in the M4 cleanup).
   4. **Profile** (`providers/profiles.py`, section 4.3): capabilities and real window per model; a neutral `think` setting on `Provider.chat/stream`; default `max_tokens` for mlx-lm. Shell `/profile` and `/profile probe`; `/think on|off` controls whether the model thinks, `/think show|hide` the display; `kestrel run --think` and `kestrel ask --think`. (`/profile set` dropped: with text modes in the backlog there is nothing to set.)
 - **Decisions (owner, 2026-11-12):** web tools move to M4.1, before M4.5. Thinking is off by default for agent steps. One tool call per step by default. Text tool-call modes (`json`, `react`) for models without native tools are moved to the backlog. Loop stop at 4 repeats (configurable). No GBNF grammars (llama.cpp rejects a grammar sent with tools; JSON schema output covers it). No real tokenizers (would need downloads). No separate Ollama `/api/chat` provider for now.
 - **Done when:** 30+ malformed outputs in the corpus are fixed or correctly rejected; both real qwen3 failures (guessed parallel result, double-escaped `write_file` content) are handled in a live run; qwen3:4b finishes a file task natively; thinking off works live on Ollama.
@@ -418,7 +416,7 @@ Found by the owner chatting with qwen3:8b: Ollama ran it with a 4096-token windo
 ### M4.3: Lessons from harness research
 Sources: CMU, "Better Harnesses, Smaller Models" (arXiv 2607.08938): most gains came from added instructions (86% of winning harnesses), new tools (43%) and fewer tools (29%); sub-agents never helped small models; gains were smallest for the weakest (8B) model and for varied tasks. Hookele (a small model on Terminal-Bench 2.0): delete scaffolding before adding, head-and-tail output caps, failures shown verbatim, one nudge when the model stalls after a failure, a step countdown injected near the limit, fuzzy edit matching.
 - **Head and tail:** long tool output keeps its start and its end with a "cut from the middle" marker (context cut, registry cap, and subprocess output, which now reads up to 5 MB keeping 10 KB of each end before stopping the process).
-- **Steps left:** with 2 steps or fewer left, each tool result ends with a countdown; the last says to answer without tools. The coder omits the countdown while tests are failed or unchecked (M6.1.5).
+- **Steps left:** with 2 steps or fewer left, each tool result ends with a countdown; the last says to answer without tools. The countdown was retired for M6.
 - **After-failure nudge:** a reply with no tool call right after a failed tool gets one note ("try another way, or say why it cannot be done"). Shares the once-per-run budget with the promise nudge; never after a permission refusal (those results start `ERROR: (not allowed)`); never on the last step. `nudge` events carry `kind` (`promise`, `after_failure`).
 - **Indentation drift in `edit_file`:** a last matching level ignores leading whitespace too, only when that matches one place; the new text is re-indented from the model's indent steps to the file's (learned from the matched lines, so spaces become tabs level for level).
 - **Default agent keeps `python_exec`** (tried dropping it, following Hookele's "fewer tools"; live, qwen3:8b then crammed scripts into `python3 -c` one-liners, repeated the same syntax error five times and invented a total). Its prompt now says standard library only, and to report only results a tool gave; the after-failure note says never to state a result no tool gave.
@@ -491,55 +489,38 @@ The CLI and Python API share one [run lifecycle](diagrams/agent-loop.md). The st
 
 Record the agent, Kestrel version, base model digest when known, configured ladder, effective permission defaults, sampling settings and budgets in run_start. Each request records its actual provider and model. Compare saved runs offline with `/trace [id] --compare OTHER`. The terminal command also supports `--json` for summaries and comparisons. [Run log walkthrough](diagrams/agent-loop.md#the-run-log).
 
-### M6.0 and M6.1: Local coding comparison
-- `kestrel eval --model qwen3:8b` runs five Python integer-function fixes sequentially.
-- Packaged YAML includes a prompt, starting source, public examples and hidden cases.
-- Each trial uses a fresh temporary workspace. A restricted AST interpreter checks
-  the final file against all examples. Never execute candidate code on the host.
-- Compare one raw full-file answer, a plain tool loop and the Kestrel runtime.
-  Both agents have the same three tools (read_file, edit_file, run_tests) and limits. The smoke prompt already identifies the only file. No escalation, MCP or shell.
-- Save JSON after every trial. A backend failure aborts the comparison.
+### M6: Progress-aware coding loop
 
-### M6.1.5: Coding reliability
-- Public smoke checks raise untrusted errors on failure just like the project test tool.
-  Local eval tools do not add MCP instructions.
-- After resolving a unique edit and normalizing line endings and indentation, compare
-  the replacement with the original. Identical output is an unchanged error, with no write.
-- A run with the test tool begins unchecked. A successful test command marks it passed.
-  A reported test failure marks it failed. Clear the status before dispatching potentially
-  mutating tools or starting a test, including on interruption. Preserve earlier results on
-  an unchanged edit or a denied call. Only observed calls determine status, scoped to this turn.
-- Report checks in the CLI summary, Python result, run_end and trace. The evaluator's
-  hidden grade stays independent. Only the coder and its evaluation counterpart omit the
-  prompt countdown during unfinished work. All limits and permissions still apply.
-- For internal comparisons pass variants=("kestrel", "kestrel-countdown") to evaluate.
-  The second variant restores the prior countdown. Both share the same edit guard.
-  Reports include source and suite fingerprints, first prompt hash, settings, timings,
-  model requests, tool calls, unchanged edit counts and reported token totals.
+- See [the policy walkthrough](HARNESS.md#m6-progress-and-completion) for
+  turn-local revision tracking, check recognition, recovery and completion.
+- The repository benchmark runs Plain Bash, Kestrel+tools and Kestrel+Bash
+  with the same model and independent grader. See [evaluation](EVALUATION.md).
+- The smoke suite uses structured tools only. Historical reports remain readable.
+- Inspect the progress, nudge and stuck events to distinguish recovery from
+  a successful task grade. The model ladder stays disabled in the benchmark.
 
-### M6.2 and M6.3: Diagnostics and small projects
-- Keep smoke as default. Run three development tasks with `--suite repo`
-  and two reserved tasks only with `--suite holdout`. Ten tasks total.
-- One local model, sequential trials, one attempt per variant. Basic and Kestrel
-  get identical tools including directory listing, search and repository mapping.
-  Each gets ten calls and 120 seconds. Independent grading follows that deadline.
-- Repository grading uses pinned offline Docker containers. No host mounts, external
-  network, host credentials or host execution of submissions. A read-only root,
-  temporary work area, unprivileged UID and CPU, memory, process, time and output
-  limits bound each check. No image pull or fallback to host Python.
-- The public tool checks existing behavior and the issue. Final grading also checks
-  hidden inputs. Expected results stay in the host grader. Preserve public fixtures.
-- Record public failures, unchanged edits, repairs, nudges, tool errors and independent
-  verdicts. `--report PATH` reads offline. `--compare PATH` pairs matching completed
-  trials by task and variant, checking model identity, suite, budget and image.
-  See [the evaluation walkthrough](diagrams/evaluation.md).
+### Shell-only coder simplification (built)
 
-### M6.4: Repository tool comparisons
-- `--suite repo --shell-comparison` runs Bash, Bash plus structured editing,
-  and Kestrel sequentially, using the same issue snapshots, limits and grader.
-- The experimental agents share a plain native tool loop. Each Bash command
-  runs in a disposable, offline Python and Bash container. Existing fixture
-  files persist between calls. No host directories are mounted.
+- The built-in coder exposes only `run_shell`: inspect, edit, test and review using
+  Bash commands. Bash must be on PATH, including on Windows. No persistent shell state.
+- Retired the dedicated repo-map, git and test-runner tools and their unit tests.
+  General file tools remain for other agents. Custom agent YAML must migrate retired
+  tool names to `run_shell`; `test_command` is a prompt hint for an approved shell call.
+- The policy recognizes checks separately from the tool registry. Hard budgets remain. prompt countdowns
+  and the experimental countdown variant are removed. `RunResult.checks` is retired.
+  Old logs can still display their recorded test status.
+- Bash and Python subprocess failures are untrusted error results. Timeout, cancellation
+  and output overflow stop the process group; output remains capped. Shell working
+  directories are not path jails. Commands still require approval by default.
+- The Bash coder benchmark uses the production prompt and a container-only shell adapter.
+- Validation: a scripted real-process repair, subprocess failure/cancellation coverage,
+  the offline suite, and a local model terminal smoke test when available.
+
+### Edit reliability and context efficiency
+- The [edit walkthrough](HARNESS.md#edit-reliability-and-context-efficiency) covers
+  bounded read reuse, prompt compaction and post-execution diff warnings.
+- Read permission checks precede reuse. Warnings never authorize a repair.
+  A second write must be compared to the preceding write, even without a reread.
 
 ### M6.5: Planned evaluation work
 - M6.5: optional external benchmark adapters. Keep large downloads out of defaults.

@@ -29,7 +29,7 @@ below uses saved tool arguments and the final response, without calling the mode
 | 10 | The prompt requested an answer without tools. The response included a corrected function and claimed success | The workspace still failed |
 
 I checked the full function from each edit and the final code block separately in
-temporary folders with [the restricted grader](../src/kestrel/evaluation/grading.py).
+temporary folders with [the restricted grader](../evals/kestrel_evals/grading.py).
 All four edit candidates returned 65 for 31 units. **The final code block passed
 both public and hidden cases.** This is diagnostic evidence only. The failed
 workspace score stands. The prompt may have contributed, but the trace cannot
@@ -45,12 +45,12 @@ Never put hidden examples into the agent loop or apply code scraped from prose.
 
 | Finding | Evidence | Implication |
 |---|---|---|
-| Public failures look successful | [public_tool](../src/kestrel/evaluation/runner.py) returns a string. [Registry](../src/kestrel/tools/registry.py) treats normal returns as success. [Production checks](../src/kestrel/tools/checks.py) raise OutsideError for nonzero exit. | The final grade is independent, but the agent loses failure signals used by nudges and the watchdog. |
+| Public failures look successful | [public_tool](../evals/kestrel_evals/runner.py) returns a string. [Registry](../src/kestrel/tools/registry.py) treats normal returns as success. [Production checks](../src/kestrel/tools/checks.py) raise OutsideError for nonzero exit. | The final grade is independent, but the agent loses failure signals used by nudges and the watchdog. |
 | The eval prompt contains an irrelevant instruction | [Runtime](../src/kestrel/runtime.py) adds outside_paths_note for any extra tool, including the eval test adapter. | Restrict server path advice to external tools. Preserve actual MCP behavior. The trace alone cannot attribute the bad repo_map argument to this note. |
 | Edit success is ambiguous | [edit_file](../src/kestrel/tools/files.py) handles exact, numbered and reindented matches and writes the resulting bytes without checking for equality. | Compare the final candidate against the original after normalization. Keep the existing read and permission checks. |
-| The last turn has conflicting incentives | [steps_left_note](../src/kestrel/core/loop.py) requests no tools. [Loop tests](../tests/test_core_loop.py) explicitly check that text. The loop still accepts calls. | Test a coding-only alternative, keeping the same total model budget. |
+| The last turn has conflicting incentives | [steps_left_note](../src/kestrel/core/loop.py) requests no tools. [Loop tests](../tests/core/test_core_loop.py) explicitly check that text. The loop still accepts calls. | Test a coding-only alternative, keeping the same total model budget. |
 | Generic repetition detection already exists | [Watchdog](../src/kestrel/reliability/watchdog.py) hashes result text and keys calls by arguments. [Test summaries](../src/kestrel/tools/checks.py) include elapsed time. | Timing can change a digest without changing the failure. Preserve the raw trace. Add stable failure identity only if real test traces justify it. |
-| The comparison bundles multiple changes | [Basic](../src/kestrel/evaluation/baselines.py) uses chat and can run multiple calls per reply. [Kestrel](../src/kestrel/core/loop.py) streams, wraps tool output and runs one call. The [eval agent](../src/kestrel/evaluation/runner.py) uses a custom prompt and four tools, unlike [coder](../src/kestrel/agents/builtin/coder.yaml). | Use the current Kestrel runtime as the control for single changes. Raw and basic provide context. The comparison does not isolate any one feature or test the full CLI. |
+| The comparison bundles multiple changes | [Basic](../evals/kestrel_evals/baselines.py) uses chat and can run multiple calls per reply. [Kestrel](../src/kestrel/core/loop.py) streams, wraps tool output and runs one call. The [eval agent](../evals/kestrel_evals/runner.py) uses a custom prompt and four tools, unlike [coder](../src/kestrel/agents/builtin/coder.yaml). | Use the current Kestrel runtime as the control for single changes. Raw and basic provide context. The comparison does not isolate any one feature or test the full CLI. |
 | Repository navigation remains unmeasured | [repo_map](../src/kestrel/tools/code.py) already extracts Python symbols and reduces detail under a size cap. Smoke tasks name the only file. | Measure localization before adding retrieval, indexing or planning. |
 
 ## External evidence and its limits

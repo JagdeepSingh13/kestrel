@@ -44,9 +44,7 @@ async def read_pdf(
         str(max_pages),
         str(offset),
     ]
-    code, text = await run_process(
-        None, argv, cwd=ctx.workspace.root, env=safe_env(ctx.env), seconds=10
-    )
+    code, text = await run_process(argv, cwd=ctx.workspace.root, env=safe_env(ctx.env), seconds=10)
     if code:
         raise ToolError(ERRORS.get(code, "PDF reader stopped before finishing."))
     return f"{ctx.workspace.relative(file)} · {text.strip()}"

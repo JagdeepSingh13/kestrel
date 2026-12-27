@@ -15,7 +15,6 @@ from kestrel.core.context import NOTE_PREFIX, ContextManager, wrap_untrusted
 from kestrel.core.events import EventBus
 from kestrel.core.types import (
     BadBackendResponseError,
-    Checks,
     EventType,
     JSONObject,
     JSONValue,
@@ -34,7 +33,9 @@ from kestrel.core.types import (
     ToolResult,
     ToolSpec,
 )
+from kestrel.reliability.edits import FileEvidence, Risk
 from kestrel.reliability.nudge import nudge_for
+from kestrel.reliability.progress import Progress, Snapshot
 from kestrel.reliability.repair import Fix, repair
 from kestrel.reliability.watchdog import Signal, Watchdog, WatchLimits
 
@@ -46,17 +47,6 @@ HANDOFF_NOTE = (
 
 DENIED_PREFIX = "ERROR: (not allowed) "
 """Start of the result for a call the permission gate refused."""
-STEPS_LEFT_WARNING = 2
-"""From this many steps left, each tool result says how many remain."""
-
-
-def steps_left_note(left: int) -> str:
-    """The countdown added after a tool result near the step limit."""
-    if left == 1:
-        return "(Kestrel: this is your last step. Give your final answer now, without tools.)"
-    return f"(Kestrel: {left} steps left. Finish the task or give your final answer soon.)"
-
-
 ONE_CALL_NOTE = "(Only this call ran: one tool per step. Call others again if still needed.)"
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -107,7 +97,6 @@ class _Totals:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     tool_calls: int = 0
-    checks: Checks | None = None
 
 
 async def run_agent(
@@ -125,7 +114,9 @@ async def run_agent(
     think: bool | None = None,
     ladder: Ladder | None = None,
     labels: JSONObject | None = None,
-    coding_last_turn: bool = False,
+    progress: Progress | None = None,
+    snapshot: Callable[[], Snapshot | None] | None = None,
+    evidence: FileEvidence | None = None,
 ) -> RunResult:
     """Run one task to the end and return what happened.
 
@@ -143,9 +134,10 @@ async def run_agent(
     """Steps, prompt tokens and completion tokens per model."""
     budgets = budgets or Budgets()
     specs = toolbox.specs()
+    if progress is None:
+        evidence = None
     started = clock()
-    has_checks = any(t.name == "run_tests" for t in specs)
-    totals = _Totals(checks=Checks.unchecked if has_checks else None)
+    totals = _Totals()
     answer: str | None = None
     reason = StopReason.max_steps
     repairs_used = 0
@@ -171,6 +163,8 @@ async def run_agent(
         )
         note = HANDOFF_NOTE.format(small=small, reason=signal.signal, detail=signal.detail)
         context.add(Message(role=Role.user, content=note))
+        if progress:
+            progress.reminders.clear()
         watchdog.reset()  # a new model: judge it afresh
         return False
 
@@ -194,7 +188,6 @@ async def run_agent(
             "max_wall_seconds": budgets.max_wall_seconds,
             "temperature": temperature,
             "think": think,
-            "coding_last_turn": coding_last_turn,
             "max_tool_result_tokens": context.max_tool_result_tokens,
             "window": context.window,
             **(labels or {}),  # e.g. the shell session this run belongs to (M5)
@@ -239,6 +232,14 @@ async def run_agent(
             for fix in repaired.fixes:
                 bus.emit(EventType.repair, step, _fix_data(fix))
 
+            # A retry also costs tokens. Check before any further action, including
+            # a handoff, but let a completed answer through at the limit.
+            used = totals.prompt_tokens + totals.completion_tokens
+            at_limit = budgets.max_tokens_total is not None and used >= budgets.max_tokens_total
+            if at_limit and (repaired.problem or repaired.calls):
+                reason = StopReason.budget
+                break
+
             if repaired.problem is not None and repaired.broken is not None:
                 # Show the model its unusable call and what was wrong, then let it retry.
                 totals.tool_calls += 1
@@ -269,6 +270,24 @@ async def run_agent(
                 and step < budgets.max_steps
             ):
                 nudge = nudge_for(message.content, last_call_failed=last_failed)
+            if progress and not repaired.calls and not last_denied:
+                gap = progress.completion(message.content or "")
+                if gap:
+                    kind, note = gap
+                    if at_limit:
+                        reason = StopReason.budget
+                        break
+                    if step == budgets.max_steps:
+                        break
+                    if not progress.needs_reminder(kind):
+                        if await stop_for(Signal("stuck", kind, note), step):
+                            reason = StopReason.loop
+                            break
+                        continue
+                    nudge = kind, f"{NOTE_PREFIX} {note} If blocked, explain why.)"
+            if nudge is not None and at_limit:
+                reason = StopReason.budget
+                break
             if nudge is not None:
                 nudged = True
                 kind, note = nudge
@@ -298,7 +317,9 @@ async def run_agent(
             call = repaired.calls[0]  # one call per step (repair step 6)
             context.add(_stored(message, call, repaired.content))
             totals.tool_calls += 1
-            result = await _run_tool(toolbox, call, bus, step, clock, gate, specs, totals)
+            before = await asyncio.to_thread(snapshot) if progress and snapshot else None
+            hits = evidence.hits if evidence else 0
+            result = await _run_tool(toolbox, call, bus, step, clock, gate, specs, evidence)
             content = (
                 result.content
                 if result.is_error and not result.outside  # Kestrel's own message
@@ -306,7 +327,56 @@ async def run_agent(
             )
             if repaired.dropped:
                 content += f"\n{ONE_CALL_NOTE}"
-            signals = watchdog.after_tool(call, result)
+            # Permission decisions are not model failures or reasons to escalate.
+            last_denied = result.is_error and result.content.startswith(DENIED_PREFIX)
+            check = False
+            if progress and not last_denied:
+                after = (
+                    await asyncio.to_thread(snapshot) if snapshot and before is not None else None
+                )
+                changed = before != after if after is not None else None
+                check = progress.is_check(call)
+                hint = progress.observe(call, result, changed) or progress.budget_hint(
+                    budgets.max_steps - step
+                )
+                risks = (
+                    await asyncio.to_thread(evidence.observe, call, result, before, after)
+                    if evidence
+                    else []
+                )
+                reused = bool(evidence and evidence.hits > hits)
+                if risks:
+                    content += _warn_edits(bus, step, risks)
+                    hint = (
+                        "Possible destructive edit. Keep the current code and restore missing "
+                        "definitions with a targeted insertion. Do not overwrite the whole file. "
+                        "Run the checks after repairing it."
+                    )
+                elif progress.requires_edit and evidence:
+                    if reused:
+                        hint = hint or "Unchanged. Edit using this copy."
+                    elif check and result.is_error and evidence.has_current_read():
+                        hint = (
+                            "Check failed. Reuse the source already in context where possible. "
+                            "Apply a targeted edit, then retest."
+                        )
+                if hint:
+                    content += f"\n{NOTE_PREFIX} {hint})"
+                bus.emit(
+                    EventType.progress,
+                    step,
+                    {
+                        "revision": progress.revision,
+                        "read_reused": reused,
+                        "destructive_edits": len(risks),
+                        "changed": changed,
+                        "check": check,
+                        "check_failed": check and result.is_error,
+                        "verified_revision": progress.verified,
+                        "hint": hint,
+                    },
+                )
+            signals = [] if last_denied else watchdog.after_tool(call, result, check=check)
             for warning in (s for s in signals if s.level == "warn"):
                 bus.emit(
                     EventType.loop_warning,
@@ -314,15 +384,7 @@ async def run_agent(
                     {"signal": warning.signal, "detail": warning.detail},
                 )
                 content += f"\n{warning.note}"
-            # A "no" from the user is an answer, not a failure to work around.
-            last_denied = result.is_error and result.content.startswith(DENIED_PREFIX)
-            last_failed = result.is_error and not last_denied
-            left = budgets.max_steps - step
-            # Preserve the hard cap. Avoid steering an unfinished coding turn into prose.
-            unfinished = coding_last_turn and totals.checks in (Checks.unchecked, Checks.failed)
-            if 0 < left <= STEPS_LEFT_WARNING and not unfinished:
-                # Felt near the end, not read once at the start (Hookele harness).
-                content += "\n" + steps_left_note(left)
+            last_failed = result.is_error and not last_denied and not check
             context.add(_tool_message(call, content))
             stuck = next((s for s in signals if s.level == "stuck"), None)
             if stuck is not None:
@@ -332,10 +394,6 @@ async def run_agent(
             else:
                 step_done(step, not result.is_error)
 
-            used = totals.prompt_tokens + totals.completion_tokens
-            if budgets.max_tokens_total is not None and used >= budgets.max_tokens_total:
-                reason = StopReason.budget
-                break
     except ProviderError as exc:
         bus.emit(EventType.error, totals.steps, {"kind": type(exc).__name__, "message": str(exc)})
         reason = StopReason.error
@@ -348,13 +406,34 @@ async def run_agent(
     return RunResult(
         run_id=bus.run_id,
         stopped_reason=reason,
-        checks=totals.checks,
         answer=answer,
         steps=totals.steps,
         prompt_tokens=totals.prompt_tokens,
         completion_tokens=totals.completion_tokens,
         wall_seconds=round(wall, 3),
     )
+
+
+def _warn_edits(bus: EventBus, step: int, risks: list[Risk]) -> str:
+    """Keep file names and removed code outside trusted instructions."""
+    excerpts: list[str] = []
+    for risk in risks[:3]:
+        counts = (
+            f"+{risk.added} -{risk.removed}" if risk.removed is not None else "removed or emptied"
+        )
+        detail = f"Possible destructive edit in {ascii(risk.path)[:120]} ({counts})"
+        bus.emit(
+            EventType.loop_warning,
+            step,
+            {
+                "signal": "destructive_edit",
+                "detail": detail,
+                "added": risk.added,
+                "removed": risk.removed,
+            },
+        )
+        excerpts.append(wrap_untrusted("removed lines", f"{risk.path[:180]}\n{risk.excerpt}"))
+    return "\n" + "\n".join(excerpts)
 
 
 async def _ask_model(
@@ -439,7 +518,7 @@ async def _run_tool(
     clock: Callable[[], float],
     gate: PermissionGate | None,
     specs: list[ToolSpec],
-    totals: _Totals,
+    evidence: FileEvidence | None = None,
 ) -> ToolResult:
     """Check permission, then execute one call. A refused or crashing call becomes an
     `ERROR:` result the model can read, never a crashed run."""
@@ -483,10 +562,9 @@ async def _run_tool(
             )
             bus.emit(EventType.tool_result, step, _result_data(call, result, 0))
             return result
-    # Invalidate before dispatch so cancellation cannot leave a stale pass.
-    previous = totals.checks
-    if call.name == "run_tests" or (spec and spec.side_effects and totals.checks is not None):
-        totals.checks = Checks.unchecked
+    if evidence and (cached := await asyncio.to_thread(evidence.reuse, call)):
+        bus.emit(EventType.tool_result, step, {**_result_data(call, cached, 0), "cached": True})
+        return cached
     started = clock()
     try:
         result = await toolbox.execute(call)
@@ -496,13 +574,6 @@ async def _run_tool(
             content=f"ERROR: tool {call.name} crashed: {type(exc).__name__}: {exc}",
             is_error=True,
         )
-    if result.unchanged:
-        totals.checks = previous
-    elif call.name == "run_tests":
-        if not result.is_error:
-            totals.checks = Checks.passed
-        elif result.outside:
-            totals.checks = Checks.failed
     bus.emit(EventType.tool_result, step, _result_data(call, result, clock() - started))
     return result
 
@@ -576,7 +647,6 @@ def _end(
         totals.steps,
         {
             "stopped_reason": reason.value,
-            **({"checks": totals.checks.value} if totals.checks else {}),
             "steps": totals.steps,
             "tool_calls": totals.tool_calls,
             "prompt_tokens": totals.prompt_tokens,

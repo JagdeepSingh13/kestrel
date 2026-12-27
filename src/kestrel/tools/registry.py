@@ -199,7 +199,12 @@ class ToolRegistry:
         except (PathNotAllowedError, ToolError) as exc:
             return _error(call, str(exc))
         except OutsideError as exc:
-            return ToolResult(call_id=call.id, content=f"ERROR: {exc}", is_error=True, outside=True)
+            return ToolResult(
+                call_id=call.id,
+                content=_cap(f"ERROR: {exc}", found.max_output_chars),
+                is_error=True,
+                outside=True,
+            )
         except Exception as exc:  # a broken tool must not take the run down
             return _error(call, f"{call.name} failed: {type(exc).__name__}: {exc}")
         text = output if isinstance(output, str) else str(output)

@@ -23,15 +23,15 @@ Start with [the shell walkthrough](docs/diagrams/shell.md). To follow a message 
 
 | If you want to change | Start here | Check with |
 |---|---|---|
-| Help, completion order or command availability | [Command registry](src/kestrel/cli/commands.py) | [Shell tests](tests/test_cli_shell.py) |
-| Model selection, cloud consent or conversation switching | [Model commands](src/kestrel/cli/model_commands.py) | [Model tests](tests/test_cli_models.py) |
-| Retry, escalation or backend settings | [Routing commands](src/kestrel/cli/routing_commands.py) and [ladder](src/kestrel/ladder.py) | [Ladder tests](tests/test_cli_ladder.py) |
-| The tools and instructions used on a turn | [Shared runtime](src/kestrel/runtime.py), [terminal adapter](src/kestrel/cli/agent_run.py) and [agent definitions](src/kestrel/agents/builtin/) | [Runtime tests](tests/test_runtime.py) and [shell driver](tests/shell_support.py) |
-| When the agent calls a tool, retries or stops | [Agent loop](src/kestrel/core/loop.py) | [Loop tests](tests/test_core_loop.py) |
-| Comparing saved runs | [Inspection](src/kestrel/core/inspection.py) and [trace UI](src/kestrel/cli/trace.py) | [Inspection tests](tests/test_inspection.py) |
-| Turning a logged reply into a regression case | [Failure reports](src/kestrel/cli/report.py) | [Report tests](tests/test_cli_report.py) |
+| Help, completion order or command availability | [Command registry](src/kestrel/cli/commands.py) | [Shell tests](tests/cli/test_cli_shell.py) |
+| Model selection, cloud consent or conversation switching | [Model commands](src/kestrel/cli/model_commands.py) | [Model tests](tests/cli/test_cli_models.py) |
+| Retry, escalation or backend settings | [Routing commands](src/kestrel/cli/routing_commands.py) and [ladder](src/kestrel/ladder.py) | [Ladder tests](tests/cli/test_cli_ladder.py) |
+| The tools and instructions used on a turn | [Shared runtime](src/kestrel/runtime.py), [terminal adapter](src/kestrel/cli/agent_run.py) and [agent definitions](src/kestrel/agents/builtin/) | [Runtime tests](tests/integration/test_runtime.py) and [shell driver](tests/cli/shell_support.py) |
+| When the agent calls a tool, retries or stops | [Agent loop](src/kestrel/core/loop.py) | [Loop tests](tests/core/test_core_loop.py) |
+| Comparing saved runs | [Inspection](src/kestrel/core/inspection.py) and [trace UI](src/kestrel/cli/trace.py) | [Inspection tests](tests/core/test_inspection.py) |
+| Turning a logged reply into a regression case | [Failure reports](src/kestrel/cli/report.py) | [Report tests](tests/cli/test_cli_report.py) |
 
-For a quick exercise, run `uv run pytest tests/test_cli_models.py -k shared_cloud`.
+For a quick exercise, run `uv run pytest tests/cli/test_cli_models.py -k shared_cloud`.
 Follow the assertions that check which messages and tools each model received.
 The test uses a temporary workspace and scripted provider replies.
 

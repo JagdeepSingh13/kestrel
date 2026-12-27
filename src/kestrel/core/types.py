@@ -174,6 +174,7 @@ class EventType(StrEnum):
     tool_call = "tool_call"
     permission = "permission"
     tool_result = "tool_result"
+    progress = "progress"
     context_trim = "context_trim"
     loop_warning = "loop_warning"
     web = "web"
@@ -234,20 +235,11 @@ class ToolResult(_Model):
     untrusted data, unlike Kestrel's own error messages (M5)."""
 
 
-class Checks(StrEnum):
-    """Observed test outcome for this turn, invalidated by subsequent mutations."""
-
-    unchecked = "unchecked"
-    failed = "failed"
-    passed = "passed"
-
-
 class RunResult(_Model):
     """Summary of a finished run."""
 
     run_id: str
     stopped_reason: StopReason
-    checks: Checks | None = None
     answer: str | None
     steps: int
     prompt_tokens: int

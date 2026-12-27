@@ -123,6 +123,26 @@ class ContextManager:
             [Message(role=Role.system, content=self.system_prompt)] if self.system_prompt else []
         )
         rest = list(self.history)
+        # Retain the newest full read in the prompt, including after trimming.
+        # The transcript, tool IDs and any recovery hints remain intact.
+        seen: set[tuple[str, str]] = set()
+        for i in range(len(rest) - 1, -1, -1):
+            msg = rest[i]
+            if msg.role is Role.user and not (msg.content or "").startswith(NOTE_PREFIX):
+                break
+            if msg.role is not Role.tool or msg.name not in ("read_file", "run_shell"):
+                continue
+            body, end, suffix = (msg.content or "").partition("\n</untrusted>")
+            if not end or not body.startswith(
+                ('<untrusted source="read_file:', '<untrusted source="run_shell:cat ')
+            ):
+                continue
+            key = (msg.name, body)
+            if key in seen:
+                rest[i] = msg.model_copy(
+                    update={"content": "[identical read shown later]" + suffix}
+                )
+            seen.add(key)
         kept = set(range(_latest_step_start(rest), len(rest)))
         task = _latest_user(rest)
         if self.pin_task and task is not None:

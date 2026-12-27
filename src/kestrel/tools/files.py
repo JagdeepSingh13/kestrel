@@ -38,7 +38,7 @@ SKIPPED_DIRS = frozenset(
         "target",
     }
 )
-"""Not opened by list_dir, search_files or repo_map: tools, caches and build output."""
+"""Not opened by list_dir or search_files: tools, caches and build output."""
 """Listed, but never opened: they are huge and rarely what the model wants."""
 
 
