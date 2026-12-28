@@ -24,6 +24,7 @@ interrupt other clients.
 Type `/` to browse, Tab to complete, `@` for files and Ctrl+J for a newline.
 Esc stops a task. Use `/exit` or Ctrl+D at an empty prompt to quit.
 
+- `/team` runs Explorer → Coder → Reviewer. Try `/team demo` first.
 - `/code` switches to the coder. Search and read are automatic. Exact edits,
   file creation and Bash commands ask first. “Always” applies to that tool
   for the current run. File tools stay within the workspace. Bash and Python
@@ -134,3 +135,52 @@ The API declines actions requiring approval unless an async
 `confirm(call, spec)` returns `"yes"` or `"always"`. Return `"no"` to deny.
 Use `require_edit=True` for repair tasks. A synchronous `on_event(event)`
 callback receives data before log redaction.
+
+## Local team
+
+Run `kestrel` in a project. Type `/team` and enter a task, or use
+`/team Check the error handling in main.py` to start immediately.
+Team mode stays on for follow-ups and saved sessions. Use `/code` or
+`/chat` to leave. It uses a single local model with escalation disabled.
+Esc stops the current task. Cancelling exploration skips coding. A stopped coder skips review. If you stop the
+reviewer, the coder's work stays. Use `/trace session` for role traces.
+The coder sees up to 2,400 characters of completed review feedback on
+follow-ups. The reviewer starts fresh each time, so restate requirements
+that matter to a follow-up review.
+
+`/team demo` offers a repair or read-only review in a temporary folder.
+Demo files, history and traces are discarded on return. Only approve
+commands you trust, since shell commands can access other folders.
+
+### One-shot and Python use
+
+`kestrel team -m qwen3:8b "Fix the failing tests"` uses the current directory.
+Start your local provider first. Python callers can use
+`await kestrel.run_team(task, workspace=path, model=model, confirm=confirm)`.
+Without an approval callback, Python denies edits and commands.
+
+The Explorer can list, search and read files. It has up to five steps
+and 60 seconds. The coder gets a checklist of up to 1,200 characters.
+Target rows map a file and function to required behavior. Test rows identify
+existing coverage. Edge rows describe an input and the expected result.
+Malformed rows are dropped. If exploration reaches its limit or supplies
+no usable rows, the coder still gets the original request. The notes are
+untrusted and do not grant permission to edit files.
+
+The shipped coder gets up to 20 steps. If it finishes normally, the reviewer
+gets up to 8 steps with its own context, the original task and path hints
+from tool calls. These paths may include unchanged files. All three roles use the
+same local model in sequence and write separate traces. The reviewer can
+list, search and read files. It never receives the coder's conclusions,
+executes commands or sends changes back automatically.
+
+A possible defect must cite a numbered line matching a file the reviewer
+read, give an input and distinguish the expected and inferred outcomes.
+Kestrel checks the citation and the output format. It does not execute the
+suggested input. The terminal shows the checked finding, an abstention or
+an inconclusive result. Raw model responses remain in the local trace.
+
+A successful exit means coding and review finished and the reviewer read at least
+one file. It says nothing about whether tests passed or defects remain.
+Review can miss bugs or flag valid behavior. Check concrete examples before
+acting. Use `kestrel code` for single-agent interactive work.

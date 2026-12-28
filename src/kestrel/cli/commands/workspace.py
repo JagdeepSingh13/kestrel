@@ -1,15 +1,16 @@
 """Select the agent, workspace and tools for the current session."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from rich.markup import escape
 
-from kestrel.agents.loader import AgentError, load_agent
+from kestrel.agents.loader import AgentError, load_agent, load_builtin
 from kestrel.cli.commands.history import clear
-from kestrel.cli.shell import Shell
+from kestrel.cli.shell import Session, Shell
 from kestrel.cli.ui.output import err_console
 from kestrel.core.context import estimate_tokens, estimate_tool_tokens
-from kestrel.safety.paths import PathNotAllowedError
+from kestrel.safety.paths import PathNotAllowedError, Workspace
 from kestrel.tools.builtin import BUILTIN_TOOLS
 from kestrel.tools.mcp import McpStartError, command_line, tool_name
 
@@ -70,6 +71,9 @@ def mcp(shell: Shell, arg: str) -> bool:
 
 def tools(shell: Shell, arg: str) -> bool:
     agent = shell.session.agent
+    if shell.session.team:
+        err_console.print("Explorer and Reviewer · read-only · list_dir, search_files, read_file")
+        err_console.print("Coder")
     if not agent.tools:
         err_console.print(f"Agent {escape(agent.name)} has no tools.")
     for name in agent.tools:
@@ -132,6 +136,7 @@ def _cloud_mode(shell: Shell, name: str) -> bool:
             return True
     shell.session.agent = agent.model_copy(update={"provider": None, "model": []})
     if shell.shared_chat and shell.local_session:
+        shell.local_session.team = False
         shell.local_session.agent = agent
         if agent.model:
             shell.local_session.model = agent.model[0]
@@ -147,11 +152,100 @@ def chat(shell: Shell, arg: str) -> bool:
     except AgentError as exc:
         err_console.print(escape(str(exc)), style="red")
         return True
+    shell.session.team = False
     shell.session.agent = agent
     if agent.model:
         shell.session.model = agent.model[0]
     err_console.print(f"  Chat · {escape(str(shell.workspace.root))}", style="cyan")
     return True
+
+
+def team(shell: Shell, arg: str) -> bool:
+    if shell.config.provider(shell.session.provider).is_remote:
+        err_console.print("Choose a local model with /model to use /team.")
+        return True
+    if arg == "demo" or arg.startswith("demo "):
+        choice = arg[4:].strip()
+        if not choice and shell.box:
+            choice = shell.run_async(
+                shell.box.choose(
+                    "Try the team in a temporary project",
+                    [
+                        ("repair", "Repair a failing test"),
+                        ("review", "Find a bug missed by passing tests"),
+                        ("", "Cancel"),
+                    ],
+                )
+            )
+            if not choice:
+                return True
+        if choice not in ("repair", "review"):
+            err_console.print("Try /team demo repair or /team demo review.")
+            return True
+        _demo(shell, choice)
+        return True
+    shell.session.agent = load_builtin("coder")
+    shell.session.team = True
+    shell.session.up = 0
+    err_console.print(
+        f"Team · {escape(str(shell.workspace.root))} · local · explorer → coder → reviewer\n"
+        "Enter a task · /team demo to try · /code or /chat to leave",
+        style="cyan",
+    )
+    if arg:
+        shell.send(arg)
+    return True
+
+
+def _demo(shell: Shell, choice: str) -> None:
+    """Use a separate session so the demo cannot reuse project history or file reads."""
+    with TemporaryDirectory(prefix="kestrel-team-") as folder:
+        root = Path(folder)
+        project = root / "project"
+        project.mkdir()
+        repair = choice == "repair"
+        expression = (
+            "sum(values) / (len(values) - 1)"
+            if repair
+            else "0 if len(values) == 1 else sum(values) / len(values)"
+        )
+        (project / "stats.py").write_text(
+            "def mean(values):\n    if not values:\n        raise ValueError('empty')\n"
+            f"    return {expression}\n"
+        )
+        (project / "test_stats.py").write_text(
+            "import unittest\nfrom stats import mean\n\nclass TestMean(unittest.TestCase):\n"
+            "    def test_mean(self):\n        self.assertEqual(mean([2, 4, 6]), 4)\n"
+            "    def test_empty(self):\n        self.assertRaises(ValueError, mean, [])\n"
+        )
+        demo = Shell(
+            shell.config,
+            Session(
+                shell.session.provider, shell.session.model, agent=load_builtin("coder"), team=True
+            ),
+            open_provider=shell.open_provider,
+            env={**shell.env, "KESTREL_DATA_DIR": str(root / "data")},
+            workspace=Workspace(project),
+        )
+        demo.box = shell.box
+        task = (
+            "Fix mean in stats.py without changing tests. Run python3 -m unittest."
+            if repair
+            else "Read only. Does mean in stats.py compute the arithmetic mean for every nonempty "
+            "list of floats? Check test_stats.py for gaps."
+        )
+        err_console.print(f"Temporary project · {escape(str(project))}\n{task}", style="cyan")
+        if repair:
+            err_console.print("Approved shell commands can access files outside this folder.")
+        else:
+            # A read-only demo never needs permission to execute model-supplied commands.
+            demo.session.agent = demo.session.agent.model_copy(
+                update={"tools": ["read_file", "search_files"], "permissions": {}}
+            )
+        demo.send(task)
+        if not repair:
+            err_console.print("Planted bug · mean([5.0]) returns 0 instead of 5.0.", markup=False)
+    err_console.print(f"Demo closed · back in {escape(str(shell.workspace.root))}")
 
 
 def code(shell: Shell, arg: str) -> bool:
@@ -167,6 +261,7 @@ def code(shell: Shell, arg: str) -> bool:
     except (AgentError, PathNotAllowedError, OSError) as exc:
         err_console.print(escape(str(exc)), style="red")
         return True
+    shell.session.team = False
     shell.session.agent = agent
     if agent.model:
         shell.session.model = agent.model[0]

@@ -2,7 +2,7 @@
 
 import asyncio
 import contextlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from rich.markup import escape
@@ -14,6 +14,7 @@ from kestrel.core.config import KestrelConfig, ProviderConfig
 from kestrel.core.context import ContextManager
 from kestrel.core.events import EventBus
 from kestrel.core.types import (
+    Event,
     EventType,
     RunResult,
 )
@@ -56,6 +57,8 @@ def start_run(
     cloud_chat: bool = False,
     session_id: str | None = None,
     mcp_hub: McpHub | None = None,
+    observe: Callable[[Event], None] | None = None,
+    explorer: RunResult | None = None,
 ) -> RunResult | None:
     """Keep completed turns in the conversation. Return None on cancellation or startup failure."""
     # Explicit chat consent covers inference only. MCP still checks agent.allow_cloud.
@@ -91,10 +94,16 @@ def start_run(
 
     frontend = CliFrontend(show_thinking=show_thinking, box=box)
 
+    def display(event: Event) -> None:
+        if observe:
+            observe(event)
+        frontend.on_event(event)
+
     async def work() -> RunResult | None:
         return await execute(
             task,
             agent=agent,
+            explorer=explorer,
             workspace=workspace,
             provider_name=provider_name,
             provider_config=provider_config,
@@ -107,7 +116,7 @@ def start_run(
             confirm=frontend.confirm,
             approve=frontend.approve,
             ask=frontend.ask,
-            on_event=frontend.on_event,
+            on_event=display,
             warn=lambda text: err_console.print(
                 f"  [yellow]ladder:[/yellow] {escape(text)}", highlight=False
             ),

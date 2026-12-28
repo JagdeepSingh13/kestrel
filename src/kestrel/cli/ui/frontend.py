@@ -82,6 +82,7 @@ class CliFrontend:
         self._printed_thinking = False
         self._answer = ""
         self._thinking = ""
+        self._reviewing = False
         self._reply = ""
         """The latest reply's text (empty if it had none)."""
         self._before_nudge: str | None = None
@@ -91,11 +92,16 @@ class CliFrontend:
         """Render one event."""
         data = event.data
         match event.type:
+            case EventType.run_start:
+                self._reviewing = data.get("agent") == "reviewer"
+            case EventType.final if self._reviewing:
+                # The raw stream may contain a claim rejected by the evidence check.
+                console.print(Text(_str(data.get("answer"))))
             case EventType.model_request:
                 self._printed_text = self._printed_thinking = False
                 self._answer = self._thinking = ""
                 self._spin("Working")
-            case EventType.model_delta:
+            case EventType.model_delta if not self._reviewing:
                 self._delta(_str(data.get("text")), _str(data.get("reasoning")))
             case EventType.model_response:
                 self._reply = self._answer

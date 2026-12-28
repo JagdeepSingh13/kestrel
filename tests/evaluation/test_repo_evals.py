@@ -134,7 +134,7 @@ def test_offline_comparison(tmp_path: Path):
     result = CliRunner().invoke(app, ["eval", "--report", str(left), "--compare", str(right)])
     assert result.exit_code == 0, result.output
     assert "Incomplete" in result.output and "1 gained, 0 lost" in result.output
-    assert "-281 tokens" in result.output and "1/1" in result.output
+    assert "tokens" not in result.output and "1/1" in result.output
     old.suite_hash = "changed"
     with pytest.raises(ValueError):
         reporting.compare(new, old)
@@ -300,7 +300,7 @@ def test_scorecard_matches_by_task_and_rejects_duplicate_or_incomplete_trials() 
     )
     text = scorecard([report])
     assert "gained cache · lost routing" in text
-    assert "production | 1/2 | 0 | 0 | 1 | 0.0s | 0.0s | 20 | 20 |" in text
+    assert "Production | 1/2 | 0 | 0 | 1 | 0.0s | 0.0s | 0.0s |" in text
     with pytest.raises(ValueError, match="repeated"):
         scorecard([report, report])
     report.trials[-1].verdict = "infrastructure error"

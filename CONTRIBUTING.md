@@ -11,7 +11,9 @@ directory, run `uv tool install --python 3.12 --editable .`.
    drives dispatch, help and completion.
 2. [Runtime](src/kestrel/runtime.py) combines the [agent YAML](src/kestrel/agents/builtin/),
    permissions, model choices and event log for one request. A session groups
-   multiple requests. The terminal and Python API share this runtime.
+   multiple requests. [Team mode](src/kestrel/team.py) runs the read-only
+   Explorer, Coder and read-only Reviewer in separate contexts. Only the
+   Coder can request edits or shell commands.
 3. [Context](src/kestrel/core/context.py) fits messages and tool descriptions
    to the window. [Providers](src/kestrel/providers/) translate the wire format.
    The [loop](src/kestrel/core/loop.py) handles replies, budgets, retries and

@@ -17,7 +17,7 @@ import yaml
 from pydantic import BaseModel
 
 from kestrel.__about__ import __version__
-from kestrel.agents.loader import parse_agent
+from kestrel.agents.loader import load_builtin, parse_agent
 from kestrel.agents.schema import AgentConfig, Limits
 from kestrel.core.config import BUILTIN_PROVIDERS, ProviderConfig, default_data_dir
 from kestrel.core.events import new_run_id, read_events, runs_dir
@@ -26,15 +26,18 @@ from kestrel.core.types import (
     Event,
     EventType,
     ProviderError,
+    RunResult,
     StopReason,
     ToolCall,
     ToolSpec,
 )
 from kestrel.providers.openai_compat import open_provider
 from kestrel.providers.profiles import Profile, ProfileCache, probe
+from kestrel.reliability.handoff import checklist
 from kestrel.reliability.progress import Progress
 from kestrel.runtime import execute
 from kestrel.safety.paths import Workspace
+from kestrel.team import Handoff
 from kestrel.tools.registry import OutsideError, Tool, ToolContext, ToolRegistry, tool
 
 from . import sandbox, shell_eval
@@ -42,10 +45,10 @@ from .baselines import baseline
 from .repositories import Repo, grade, repositories
 from .smoke_grader import Task, check, smoke
 
-type Variant = Literal["raw", "basic", "kestrel", "bash", "hybrid", "coder", "production"]
+type Variant = Literal["raw", "basic", "kestrel", "bash", "hybrid", "coder", "production", "team"]
 VARIANTS: tuple[Variant, ...] = ("kestrel",)
-REPO_VARIANTS: tuple[Variant, ...] = ("kestrel", "production")
-SUPPORTED = {*REPO_VARIANTS, "bash", "coder"}
+REPO_VARIANTS: tuple[Variant, ...] = ("production", "team")
+SUPPORTED = {*REPO_VARIANTS, "kestrel", "bash", "coder"}
 
 
 def production_agent() -> AgentConfig:
@@ -66,7 +69,7 @@ LIMITS = Limits(max_steps=10, max_wall_seconds=120)
 
 
 REPO_TOOLS = [*TOOLS, "search_files", "list_dir"]
-type Suite = Literal["smoke", "repo", "extended", "holdout"]
+type Suite = Literal["smoke", "repo", "extended", "handoff", "holdout"]
 
 
 def selection(suite: Suite, task_id: str | None) -> list[Task | Repo]:
@@ -76,12 +79,18 @@ def selection(suite: Suite, task_id: str | None) -> list[Task | Repo]:
         tasks.extend(smoke())
     elif suite in ("repo", "holdout"):
         tasks.extend(t for t in repositories() if t.holdout == (suite == "holdout"))
+    elif suite == "handoff":
+        tasks = [
+            t
+            for t in selection("extended", None)
+            if t.id in {"unique", "intervals", "duration", "tax", "labels"}
+        ]
     elif suite == "extended":
         tasks.extend(t for t in repositories() if not t.holdout)
         data = files(__package__).joinpath("tasks", "extended.yaml").read_text("utf8")
         tasks.extend(Repo.model_validate(item) for item in yaml.safe_load(data))
     else:
-        raise RuntimeError("Choose smoke, repo, extended or holdout.")
+        raise RuntimeError("Choose smoke, repo, extended, handoff or holdout.")
     if task_id:
         tasks = [t for t in tasks if t.id == task_id]
         if not tasks:
@@ -124,6 +133,13 @@ class Trial(BaseModel):
     nudges: int = 0
     repairs: int = 0
     diagnosis: str = ""
+    role_traces: dict[str, str] = {}
+    role_seconds: dict[str, float] = {}
+    role_stops: dict[str, str] = {}
+    review_inspected: bool = False
+    handoff_rows: int = 0
+    review_outcome: str | None = None
+    changed: bool | None = None
 
     def collect(self) -> None:
         """Measure recorded requests, including interrupted trials."""
@@ -156,7 +172,7 @@ class Trial(BaseModel):
                 ):
                     self.patch_calls += 1
                 if (
-                    self.variant == "production"
+                    self.variant in REPO_VARIANTS
                     and event.data.get("name") == "run_shell"
                     and isinstance(args, dict)
                     and args.get("command") == shell_eval.CHECK
@@ -176,13 +192,17 @@ class Trial(BaseModel):
                     self.failed_checks += int(failed)
                     self.checks = "failed" if failed else "passed"
                 elif (
-                    self.variant != "production"
+                    self.variant not in REPO_VARIANTS
                     and event.data.get("name") == "edit_file"
                     and not failed
                 ):
                     self.edits += 1
                     self.checks = "unchecked"
-            elif event.type == EventType.progress and self.variant in ("production", "coder"):
+            elif event.type == EventType.progress and self.variant in (
+                "production",
+                "team",
+                "coder",
+            ):
                 if event.data.get("changed"):
                     self.edits += 1
                     self.checks = "unchecked"
@@ -298,7 +318,7 @@ async def agent(
 
     instruction = task.instruction
     progress = None
-    if row.variant == "production":
+    if row.variant in REPO_VARIANTS:
         if not isinstance(task, shell_eval.ProductionRepo):
             raise ValueError("Production requires an isolated repository.")
         shipped = production_agent()
@@ -325,45 +345,106 @@ async def agent(
     else:
         action = public_tool(task, root)
 
-    if isinstance(task, Repo) and row.variant != "production":
+    if isinstance(task, Repo) and row.variant not in REPO_VARIANTS:
         progress = Progress(
             True, shell_eval.CHECK if row.variant == "coder" else None, require_check=True
         )
 
+    handoff = Handoff()
+    workspace = (
+        shell_eval.ContainerWorkspace.open(root)
+        if row.variant in REPO_VARIANTS
+        else Workspace.open(root)
+    )
+
+    async def inspect(role: str, request: str) -> RunResult | None:
+        reader = load_builtin(role)
+        if reader.mcp or set(reader.tools) != {"list_dir", "search_files", "read_file"}:
+            raise ValueError("Benchmark inspection must be read-only.")
+
+        def record(event: Event) -> None:
+            row.role_traces[role] = event.run_id
+            if role == "reviewer":
+                handoff.reviewing(event)
+
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(60):
+                outcome = await execute(
+                    request,
+                    agent=reader,
+                    workspace=workspace,
+                    provider_name="ollama",
+                    provider_config=BACKEND,
+                    open_provider=open_provider,
+                    model=profile.model,
+                    env=dict(os.environ),
+                    profile=profile,
+                    cache=ProfileCache(root.parent / "profiles.json"),
+                    load_profile=known,
+                    on_event=record,
+                )
+        except TimeoutError:
+            row.role_stops[role] = "timeout"
+            return None
+        finally:
+            row.role_seconds[role] = round(time.monotonic() - started, 2)
+        assert outcome
+        row.role_stops[role] = outcome.stopped_reason.value
+        if outcome.stopped_reason == StopReason.error:
+            row.verdict = "infrastructure error"
+        return outcome
+
     def track(event: Event) -> None:
+        if row.variant == "team":
+            handoff.coding(event)
         row.trace = event.run_id
         row.steps = event.step
 
     async def confirm(call: ToolCall, spec: ToolSpec) -> ConfirmAnswer:
-        if row.variant == "production" and call.name in {"run_shell", "write_file", "edit_file"}:
+        if row.variant in REPO_VARIANTS and call.name in {"run_shell", "write_file", "edit_file"}:
             row.approvals += 1
             return "yes"
         return "no"
 
-    result = await execute(
-        confirm=confirm,
-        on_event=track,
-        shell_root="/work" if row.variant == "coder" else None,
-        progress=progress,
-        task=instruction,
-        agent=config,
-        workspace=shell_eval.ContainerWorkspace.open(root)
-        if row.variant == "production"
-        else Workspace.open(root),
-        provider_name="ollama",
-        provider_config=BACKEND,
-        open_provider=open_provider,
-        model=profile.model,
-        env=dict(os.environ),
-        profile=profile,
-        cache=ProfileCache(root.parent / "profiles.json"),
-        load_profile=known,
-        extra_tools=lambda bus: [action],
-    )
+    explorer = None
+    if row.variant == "team":
+        explorer = await inspect("explorer", instruction)
+        if explorer and explorer.stopped_reason == StopReason.final:
+            row.handoff_rows = len(checklist(explorer.answer or ""))
+        if row.verdict != "pending":
+            return
+    started = time.monotonic()
+    async with asyncio.timeout(limits.max_wall_seconds):
+        result = await execute(
+            confirm=confirm,
+            on_event=track,
+            shell_root="/work" if row.variant == "coder" else None,
+            progress=progress,
+            task=instruction,
+            explorer=explorer,
+            agent=config,
+            workspace=workspace,
+            provider_name="ollama",
+            provider_config=BACKEND,
+            open_provider=open_provider,
+            model=profile.model,
+            env=dict(os.environ),
+            profile=profile,
+            cache=ProfileCache(root.parent / "profiles.json"),
+            load_profile=known,
+            extra_tools=lambda bus: [action],
+        )
+    row.role_seconds["coder"] = round(time.monotonic() - started, 2)
     assert result
     row.trace = result.run_id
     row.steps = result.steps
     row.stop = result.stopped_reason.value
+    if row.variant == "team" and result.stopped_reason == StopReason.final:
+        review = await inspect("reviewer", handoff.request(task.instruction))
+        if review and review.stopped_reason == StopReason.final:
+            row.review_outcome = review.answer
+        row.review_inspected = handoff.inspected
     if result.stopped_reason == StopReason.error:
         row.verdict = "infrastructure error"
 
@@ -380,7 +461,7 @@ async def trial(
     """Grade a single attempt in a disposable workspace."""
     if variant not in SUPPORTED or (isinstance(task, Task) and variant != "kestrel"):
         raise ValueError("Unsupported approach for this suite.")
-    if variant == "production":
+    if variant in REPO_VARIANTS:
         task = shell_eval.ProductionRepo.model_validate(task, from_attributes=True)
     row = Trial(task=task.id, variant=variant, checks="unchecked")
     with tempfile.TemporaryDirectory() as tmp:
@@ -391,8 +472,8 @@ async def trial(
             (root / name).write_text(text, encoding="utf8")
         start = time.monotonic()
         try:
-            async with asyncio.timeout(limits.max_wall_seconds):
-                if variant in ("kestrel", "coder", "production"):
+            async with asyncio.timeout(None if variant == "team" else limits.max_wall_seconds):
+                if variant in ("kestrel", "coder", "production", "team"):
                     await agent(task, root, profile, row, limits, require_edit=require_edit)
                 else:
                     async with open_provider("ollama", BACKEND) as provider:
@@ -421,9 +502,13 @@ async def trial(
                         row.diagnosis = (
                             "hidden failure" if check(task, root) == "passed" else "public failure"
                         )
-                if row.verdict in ("public failure", "wrong answer") and all(
-                    (root / n).read_text("utf8") == v for n, v in initial.items()
-                ):
+                row.changed = any(
+                    (root / n).is_symlink()
+                    or not (root / n).is_file()
+                    or (root / n).read_bytes() != v.encode()
+                    for n, v in (task.files if isinstance(task, Repo) else initial).items()
+                )
+                if row.verdict in ("public failure", "wrong answer") and not row.changed:
                     row.diagnosis = "no change"
         except asyncio.CancelledError:
             row.verdict = row.stop = "cancelled"
@@ -456,7 +541,7 @@ async def evaluate(
     tasks = selection(suite, task_id)
     if variants is None:
         variants = VARIANTS if suite == "smoke" else REPO_VARIANTS
-    if require_edit and "production" not in variants:
+    if require_edit and not set(variants).intersection(REPO_VARIANTS):
         raise ValueError("--require-edit needs a production trial.")
     if not set(variants).issubset(SUPPORTED):
         raise RuntimeError("Legacy baselines are supported only in historical reports.")
@@ -464,7 +549,7 @@ async def evaluate(
         raise RuntimeError("Choose distinct variants.")
     if suite != "smoke":
         await sandbox.preflight()
-    if {"bash", "coder", "production"}.intersection(variants):
+    if {"bash", "coder", "production", "team"}.intersection(variants):
         if suite == "smoke":
             raise RuntimeError("Shell comparisons require repository tasks.")
         probe_output = await sandbox.run(
@@ -483,14 +568,20 @@ async def evaluate(
     report.suite = suite
     report.tasks = [t.id for t in tasks]
     if suite != "smoke":
-        report.agent_tools = [*REPO_TOOLS, "run_tests"]
+        report.agent_tools = (
+            production_agent().tools
+            if set(variants).intersection(REPO_VARIANTS)
+            else [*REPO_TOOLS, "run_tests"]
+        )
         report.image = sandbox.IMAGE
-        if {"bash", "coder", "production"}.intersection(variants):
+        if {"bash", "coder", "production", "team"}.intersection(variants):
             report.shell_image = shell_eval.IMAGE
             for variant in variants:
                 report.tools_by_variant[variant] = {
                     "coder": ["run_shell"],
+                    "kestrel": [*REPO_TOOLS, "run_tests"],
                     "production": production_agent().tools,
+                    "team": [*production_agent().tools, "list_dir"],
                     "bash": ["bash"],
                 }.get(variant, report.agent_tools)
         report.suite_hash = hashlib.sha256(
@@ -498,7 +589,7 @@ async def evaluate(
                 files(__package__).joinpath(name).read_bytes()
                 for name in (
                     "tasks/repos.yaml",
-                    *(["tasks/extended.yaml"] if suite == "extended" else []),
+                    *(["tasks/extended.yaml"] if suite in ("extended", "handoff") else []),
                     "workers/worker.txt",
                     "repositories.py",
                     "sandbox.py",
@@ -536,7 +627,7 @@ def _report(profile: Profile, variants: tuple[Variant, ...]) -> Report:
     for source in sorted(
         [
             *package.rglob("*.py"),
-            package / "agents" / "builtin" / "coder.yaml",
+            *(package / "agents" / "builtin").glob("*.yaml"),
             *suite.glob("*.py"),
             suite / "workers" / "worker.txt",
             suite / "workers" / "bash_worker.txt",

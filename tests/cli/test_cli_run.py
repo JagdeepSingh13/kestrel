@@ -145,3 +145,44 @@ def test_trace_summarizes_latest_revision_and_read_reuse() -> None:
     ]
     assert "revision 1 (check passed)" in "\n".join(summary(events[:1]))
     assert "revision 2 (unverified) · risks 1 · cached reads 1" in "\n".join(summary(events))
+
+
+def test_team_review_is_fresh_and_read_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeProvider(
+        [
+            FakeProvider.text("Target: app.py | answer | Explorer hints"),
+            FakeProvider.tool_call("read_file", {"path": "app.py"}),
+            FakeProvider.text("Coder opinion"),
+            FakeProvider.tool_call("read_file", {"path": "app.py"}),
+            FakeProvider.text("Review opinion"),
+        ]
+    )
+    runs = setup(monkeypatch, tmp_path, fake)
+    monkeypatch.chdir(tmp_path / "workspace")
+    Path("app.py").write_text("answer = 42")
+    result = runner.invoke(cli.app, ["team", "Explain the answer", "-m", "m"])
+    assert result.exit_code == 0, result.output
+    assert len(list(runs.glob("*.jsonl"))) == 3
+    assert "Explorer hints" in str(fake.calls[1].messages)
+    review = fake.calls[3]
+    assert {tool.name for tool in review.tools or []} == {"list_dir", "read_file", "search_files"}
+    assert "Coder opinion" not in str(review.messages)
+    assert "app.py" in str(review.messages)
+    assert "Explain the answer" in str(review.messages)
+    assert "advisory review only" in result.stderr
+    assert "Review opinion" not in result.stdout and "Review inconclusive" in result.stdout
+
+
+def test_team_flags_review_without_inspection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = FakeProvider(
+        [FakeProvider.text("Hints"), FakeProvider.text("Done"), FakeProvider.text("Looks fine")]
+    )
+    setup(monkeypatch, tmp_path, fake)
+    monkeypatch.chdir(tmp_path / "workspace")
+    result = runner.invoke(cli.app, ["team", "Explain the answer", "-m", "m"])
+    assert result.exit_code == 1
+    assert "Review incomplete" in result.stderr

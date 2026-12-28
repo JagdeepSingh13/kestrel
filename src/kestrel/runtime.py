@@ -32,6 +32,7 @@ from kestrel.ladder import Approve, CloudView, LoadProfile, ModelLadder, OpenPro
 from kestrel.providers.openai_compat import open_provider as default_provider
 from kestrel.providers.profiles import Profile, ProfileCache, cache_path, probe
 from kestrel.reliability.edits import FileEvidence
+from kestrel.reliability.handoff import ReviewEvidence, brief
 from kestrel.reliability.progress import Progress, snapshot
 from kestrel.safety.paths import Workspace
 from kestrel.safety.permissions import Confirm, Permissions
@@ -58,8 +59,9 @@ async def run(
     *,
     workspace: str | Path,
     model: str,
-    agent: str = "coder",
+    agent: str | AgentConfig = "coder",
     require_edit: bool = False,
+    explorer: RunResult | None = None,
     provider: str | None = None,
     confirm: Confirm | None = None,
     on_event: Callable[[Event], None] | None = None,
@@ -70,7 +72,7 @@ async def run(
         raise ValueError("A task and model are required")
     env = dict(os.environ)
     config = load_config(env=env)
-    chosen = load_agent(agent, env)
+    chosen = load_agent(agent, env) if isinstance(agent, str) else agent
     name = provider or chosen.provider or config.default_provider
     backend = config.provider(name)
     if backend.is_remote or chosen.mcp:
@@ -98,6 +100,7 @@ async def run(
     result = await execute(
         task,
         agent=chosen,
+        explorer=explorer,
         progress=Progress(True, chosen.test_command) if require_edit else None,
         workspace=folder,
         provider_name=name,
@@ -143,6 +146,7 @@ async def execute(
     cloud_chat: bool = False,
     session_id: str | None = None,
     progress: Progress | None = None,
+    explorer: RunResult | None = None,
     shell_root: str | None = None,
 ) -> RunResult | None:
     """Own the log and the lifetime of one turn, including cancellation and rollback."""
@@ -153,6 +157,9 @@ async def execute(
     with contextlib.closing(writer):
         bus = EventBus(run_id)
         bus.subscribe(writer)  # every step goes to the log file...
+        review = ReviewEvidence() if agent.name == "reviewer" else None
+        if review:
+            bus.subscribe(review.record)
         if on_event is not None:
             bus.subscribe(on_event)
         step_now = 0
@@ -249,7 +256,8 @@ async def execute(
                 if progress is None and agent.name == "coder":
                     progress = Progress.for_task(task, agent.test_command)
                 result = await run_agent(
-                    task,
+                    brief(task, explorer),
+                    finalize=review.validate if review else None,
                     ladder=ladder,
                     progress=progress,
                     snapshot=lambda: snapshot(workspace.root),
@@ -280,6 +288,9 @@ async def execute(
 
             return result
         finally:
+            if explorer and len(context.history) > kept and context.history[kept].role is Role.user:
+                # Generated hints belong to one turn, never a saved request or a retry.
+                context.history[kept] = Message(role=Role.user, content=task)
             while context.history[kept:] and _is_note(context.history[-1]):
                 context.history.pop()  # a nudge the run ended before answering: the reply stands
             unanswered = context.history[-1:] and context.history[-1].role is Role.user

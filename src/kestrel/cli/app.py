@@ -18,6 +18,7 @@ from kestrel.__about__ import __app_name__, __version__
 from kestrel.agents.loader import AgentError, load_agent
 from kestrel.cli import agent_run
 from kestrel.cli.agent_run import start_run
+from kestrel.cli.ui.frontend import CliFrontend
 from kestrel.cli.ui.output import console, describe_usage, err_console, print_reports, stream_answer
 from kestrel.cli.ui.trace import (
     print_run_list,
@@ -31,11 +32,12 @@ from kestrel.core.config import (
     load_config,
 )
 from kestrel.core.events import runs_dir
-from kestrel.core.types import Message, ModelResponse, ProviderError, Role, StopReason
+from kestrel.core.types import Event, Message, ModelResponse, ProviderError, Role, StopReason
 from kestrel.ladder import RungSpec, ladder_home, parse_rung
 from kestrel.providers.discovery import Status, discover
 from kestrel.providers.openai_compat import open_provider
 from kestrel.safety.paths import PathNotAllowedError, Workspace
+from kestrel.team import run_team
 from kestrel.tools.mcp import McpHub
 
 
@@ -186,6 +188,48 @@ async def _ask(
 
 
 @app.command()
+def team(task: str, model: ModelOption = None, provider: ProviderOption = None) -> None:
+    """Run a local explorer, coder and reviewer in the current directory."""
+    name, _, chosen = _resolve_or_exit(provider, model)
+    views = {role: CliFrontend() for role in ("explorer", "coder", "reviewer")}
+    active = ""
+
+    def display(role: str, event: Event) -> None:
+        nonlocal active
+        if role != active:
+            active = role
+            suffix = "" if role == "coder" else " (read-only)"
+            err_console.print(role.title() + suffix, style="bold")
+        views[role].on_event(event)
+
+    try:
+        result = asyncio.run(
+            run_team(
+                task,
+                workspace=Path.cwd(),
+                model=chosen,
+                provider=name,
+                confirm=views["coder"].confirm,
+                on_event=display,
+                open_provider=open_provider,
+            )
+        )
+    except (ValueError, OSError, PathNotAllowedError, ProviderError, RuntimeError) as exc:
+        err_console.print(escape(str(exc)))
+        raise typer.Exit(2) from None
+    finally:
+        for view in views.values():
+            view.stop()
+    err_console.print(f"Team total {result.tokens:,} tokens · advisory review only")
+    if result.reviewer is None:
+        err_console.print("Coder stopped early. Review skipped.")
+        raise typer.Exit(1)
+    if not result.inspected or result.reviewer.stopped_reason != StopReason.final:
+        err_console.print("Review incomplete. No finished review with a successful file read.")
+        raise typer.Exit(1)
+
+
+@app.command()
 def run(
     task: Annotated[str, typer.Argument(help="What the agent should do.")],
     model: ModelOption = None,
@@ -298,6 +342,7 @@ def _start_shell(
             shell.handle(f"/resume {resume}")
             if coder:
                 session.agent = agent
+                session.team = False
             if model:
                 session.model = model
             if provider:
@@ -383,11 +428,11 @@ def _agent_rungs(
 def eval_coding(
     model: str = typer.Option("qwen3:8b", "--model", "-m"),
     task: str | None = typer.Option(None, help="Run one task by ID."),
-    variant: Literal["bash", "kestrel", "coder", "production"] | None = typer.Option(
+    variant: Literal["bash", "kestrel", "coder", "production", "team"] | None = typer.Option(
         None, "--variant", help="Run only one approach."
     ),
-    suite: Literal["smoke", "repo", "extended", "holdout"] = typer.Option(
-        "repo", help="Choose smoke (5), repo (3), extended (15) or holdout (2)."
+    suite: Literal["smoke", "repo", "extended", "handoff", "holdout"] = typer.Option(
+        "repo", help="Choose smoke (5), repo (3), handoff (5), extended (15) or holdout (2)."
     ),
     across_models: bool = typer.Option(
         False, "--across-models", help="Allow different models with the same harness and tasks."
@@ -398,7 +443,7 @@ def eval_coding(
         help="Experiment with the existing edit requirement on production trials.",
     ),
     reverse: bool = typer.Option(
-        False, "--reverse", help="Start paired runs with production instead of structured tools."
+        False, "--reverse", help="Start paired runs with the team instead of solo."
     ),
     shell_comparison: bool = typer.Option(False, "--shell-comparison", hidden=True),
     list_tasks: bool = typer.Option(False, "--list", help="List tasks without loading a model."),
@@ -421,7 +466,7 @@ def eval_coding(
         if across_models and not compare:
             raise ValueError("--across-models requires --compare.")
         if require_edit and (
-            report_path or suite == "smoke" or variant not in (None, "production")
+            report_path or suite == "smoke" or variant not in (None, "production", "team")
         ):
             raise ValueError("--require-edit needs a live production trial.")
         if reverse and (variant or suite == "smoke" or report_path):

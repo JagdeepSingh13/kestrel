@@ -51,10 +51,17 @@ def load_agent(name: str, env: Mapping[str, str], *, trusted: bool = False) -> A
         if path.is_file():
             return parse_agent(path.read_text(encoding="utf-8"), str(path), trusted=trusted)
     if name in _builtin_names():
-        text = (resources.files("kestrel.agents") / "builtin" / f"{name}.yaml").read_text("utf-8")
-        return parse_agent(text, f"built-in {name}", trusted=trusted)
+        return load_builtin(name)
     known = ", ".join(sorted(list_agents(env))) or "none"
     raise AgentError(f"No agent named {name!r}. Known agents: {known}")
+
+
+def load_builtin(name: str) -> AgentConfig:
+    """Use a shipped role even when a same-named user profile exists."""
+    if name not in _builtin_names():
+        raise AgentError(f"Unknown built-in agent {name!r}")
+    text = (resources.files("kestrel.agents") / "builtin" / f"{name}.yaml").read_text("utf-8")
+    return parse_agent(text, f"built-in {name}")
 
 
 def parse_agent(text: str, source: str, *, trusted: bool = False) -> AgentConfig:

@@ -407,6 +407,7 @@ def test_simplified_command_menu(capsys: pytest.CaptureFixture[str]) -> None:
         "model",
         "chat",
         "code",
+        "team",
         "tools",
         "workspace",
         "clear",
@@ -445,3 +446,55 @@ def test_damaged_trace_keeps_shell_open(tmp_path: Path, capsys: pytest.CaptureFi
     assert shell.handle("/trace broken")
     assert "Could not read the run log" in capsys.readouterr().err
     assert shell.handle("/help")
+
+
+def test_interactive_team_keeps_review_and_three_traces(shell_data_dir: Path) -> None:
+    (shell_data_dir / "file.py").write_text("value = 42")
+    fake = FakeProvider(
+        [
+            FakeProvider.text("Target: file.py | value | Explorer hints"),
+            FakeProvider.tool_call("read_file", {"path": "file.py"}),
+            FakeProvider.text("Coder opinion"),
+            FakeProvider.tool_call("read_file", {"path": "file.py"}),
+            FakeProvider.text("NO_FINDING"),
+        ]
+    )
+    shell, _ = make_shell(["/team", "Explain the value"], fake)
+    shell.run()
+    assert " · team" in shell.prompt()
+    assert "Explorer hints" in str(sent(fake, 1))
+    assert "Explorer hints" not in str(history_text(shell))
+    assert "Explorer hints" not in str(sent(fake, 3))
+    assert "Coder opinion" not in str(sent(fake, 3))
+    assert "file.py" in str(sent(fake, 3))
+    assert {t.name for t in fake.calls[3].tools or []} == {"read_file", "list_dir", "search_files"}
+    assert "No counterexample reported" in str(history_text(shell))
+    assert shell.session.session_id
+    assert len(shell.sessions.runs(shell.session.session_id)) == 3
+    shell.handle("/code")
+    assert not shell.session.team
+    shell.handle("/resume last")
+    assert shell.session.team
+    shell.handle("/chat")
+    assert not shell.session.team
+
+
+def test_team_demo_is_separate(shell_data_dir: Path) -> None:
+    fake = FakeProvider(
+        [
+            FakeProvider.text("Project chat"),
+            FakeProvider.text("Target: file.py | value | Explorer hints"),
+            FakeProvider.tool_call("read_file", {"path": "stats.py"}),
+            FakeProvider.text("Coder opinion"),
+            FakeProvider.tool_call("read_file", {"path": "stats.py"}),
+            FakeProvider.text("NO_FINDING"),
+        ]
+    )
+    shell, _ = make_shell(["hello", "/team demo review"], fake)
+    shell.run()
+    assert history_text(shell) == ["hello", "Project chat"]
+    assert not shell.session.team
+    assert "Project chat" not in str(sent(fake, 1))
+    assert "len(values) == 1" in str(sent(fake, 3))
+    assert not (shell_data_dir / "stats.py").exists()
+    assert len(shell.sessions.recent()) == 1

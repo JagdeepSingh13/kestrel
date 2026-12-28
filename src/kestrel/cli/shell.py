@@ -12,18 +12,20 @@ from rich.markup import escape
 from rich.text import Text
 
 from kestrel.__about__ import __version__
+from kestrel.agents.loader import load_builtin
 from kestrel.agents.schema import AgentConfig
 from kestrel.cli.agent_run import start_run
 from kestrel.cli.ui.frontend import BottomBox
 from kestrel.cli.ui.output import err_console
 from kestrel.core.config import ConfigError, KestrelConfig, default_data_dir
-from kestrel.core.context import NOTE_PREFIX, ContextManager
+from kestrel.core.context import NOTE_PREFIX, ContextManager, wrap_untrusted
 from kestrel.core.types import Message, Provider, ProviderError, Role, StopReason
 from kestrel.ladder import OpenProvider, ladder_home, parse_rung
 from kestrel.memory.sessions import SessionInfo, SessionStore, new_session_id, sessions_db
 from kestrel.providers.openrouter import RemoteModel
 from kestrel.safety.paths import PathNotAllowedError, Workspace
 from kestrel.safety.redact import Redactor
+from kestrel.team import Handoff, TeamResult
 from kestrel.tools.mcp import McpHub
 from kestrel.tools.registry import FileStamp
 
@@ -39,6 +41,7 @@ class Session:
     model: str | None
     agent: AgentConfig = field(default_factory=lambda: AgentConfig(name="default"))
     """The active chat or coding agent."""
+    team: bool = False
     show_thinking: bool = False
     """Print the model's thinking, dimmed (`/model think show|hide`)."""
     think: bool = False
@@ -191,7 +194,7 @@ class Shell:
         mode = "chat" if session.agent.name == "default" else session.agent.name
         status = self.ladder_status()
         if not self.chat_model:
-            status += f" · {mode}"
+            status += " · team" if session.team else f" · {mode}"
         return (
             f"{status}{folder} · "
             f"context {min(100, round(100 * used / window))}% of {window // 1024}K{small}"
@@ -267,11 +270,43 @@ class Shell:
         except (ConfigError, ValueError) as exc:
             err_console.print(f"[red]{escape(str(exc))}[/red]")
             return
+        handoff = Handoff() if self.session.team else None
+        explorer = None
+        if handoff:
+            if provider_config.is_remote or self.chat_model or uppers:
+                err_console.print(
+                    "Team requires a single local model. Use /model or leave with /code."
+                )
+                return
+            err_console.print("1/3  Explorer · read-only", style="bold cyan")
+            self.session.session_id = self.session.session_id or new_session_id()
+            explorer = start_run(
+                text,
+                agent=load_builtin("explorer"),
+                workspace=self.workspace,
+                provider_name=name,
+                provider_config=provider_config,
+                open_provider=self.open_provider,
+                model=model,
+                env=self.env,
+                session_id=self.session.session_id,
+                box=self.box,
+            )
+            if explorer is None or explorer.stopped_reason in (
+                StopReason.error,
+                StopReason.cancelled,
+            ):
+                err_console.print("Exploration stopped. Coding skipped.")
+                return
+            if explorer.stopped_reason != StopReason.final:
+                err_console.print("Explorer reached its limit. Continuing without notes.")
+            err_console.print("2/3  Coder", style="bold cyan")
         before = len(self.session.history)
         if self.session.session_id is None:
             self.session.session_id = new_session_id()
         result = start_run(
             text,
+            explorer=explorer,
             agent=agent,
             workspace=self.workspace,
             provider_name=name,
@@ -290,16 +325,55 @@ class Shell:
             session_id=self.session.session_id,
             mcp_hub=self.mcp if self.session.agent.mcp else None,
             box=self.box,
+            observe=handoff.coding if handoff else None,
         )
         self.session.up = 0  # /model up is for one message
         kept = len(self.session.history) > before
         if kept:
             self.save_session(result.run_id if result else None)
+            if explorer and self.session.session_id:
+                with contextlib.suppress(sqlite3.Error):
+                    self.sessions.add_run(self.session.session_id, explorer.run_id)
         elif result is not None and self.session.session_id:
             with contextlib.suppress(sqlite3.Error):  # saving is a convenience
                 self.sessions.add_run(self.session.session_id, result.run_id)
         if result is None or result.stopped_reason is StopReason.error:
             err_console.print("[dim]That turn was not kept.[/dim]")
+
+        if not handoff:
+            return
+        if result is None or result.stopped_reason != StopReason.final:
+            err_console.print("Coder stopped early. Review skipped.")
+            return
+        err_console.print("3/3  Reviewer · read-only", style="bold cyan")
+        review = start_run(
+            handoff.request(text),
+            agent=load_builtin("reviewer"),
+            workspace=self.workspace,
+            provider_name=name,
+            provider_config=provider_config,
+            open_provider=self.open_provider,
+            model=model,
+            env=self.env,
+            session_id=self.session.session_id,
+            box=self.box,
+            observe=handoff.reviewing,
+        )
+        if review is None:
+            err_console.print("Review stopped. Coder turn kept.")
+            return
+        team = TeamResult(result, review, handoff.inspected, explorer)
+        err_console.print(f"Team total {team.tokens:,} tokens · advisory review only")
+        if not handoff.inspected or review.stopped_reason != StopReason.final:
+            err_console.print("Review incomplete. No finished review with a successful file read.")
+        elif review.answer and kept:
+            # Preserve the finding for follow-ups without importing reviewer tool history.
+            last = self.session.history[-1]
+            note = wrap_untrusted("reviewer", review.answer[:2400])
+            self.session.history[-1] = last.model_copy(
+                update={"content": f"{last.content or ''}\n\n{note}"}
+            )
+        self.save_session(review.run_id)
 
     def resume(self, info: SessionInfo, messages: list[Message]) -> None:
         """Continue a saved conversation: its messages, agent, model and ladder."""
@@ -311,7 +385,10 @@ class Shell:
         session.session_id = info.id
         session.seen_files.clear()  # files must be read again before an edit
         try:
-            session.agent = load_agent(info.agent, self.env)
+            session.team = info.agent == "@team"
+            session.agent = (
+                load_builtin("coder") if session.team else load_agent(info.agent, self.env)
+            )
         except AgentError as exc:
             err_console.print(
                 f"[yellow]Could not load agent {escape(info.agent)} ({escape(str(exc))}); "
@@ -366,7 +443,7 @@ class Shell:
             self.sessions.save(
                 session.session_id,
                 workspace=str(self.workspace.root),
-                agent=session.agent.name,
+                agent="@team" if session.team else session.agent.name,
                 provider=session.provider,
                 model=session.model or "",
                 ladder=list(session.ladder),
@@ -378,6 +455,8 @@ class Shell:
 
     def ladder_names(self) -> list[str]:
         """Return the session or agent escalation models."""
+        if self.session.team:
+            return []
         if self.session.ladder:
             return list(self.session.ladder)
         models = self.session.agent.model
@@ -422,7 +501,7 @@ class Shell:
                 ("     ▄█▀          " + _home(self.workspace.root) + "\n\n", "dim"),
                 ("  Type a message to start. Tools and file changes are real.\n", "bold"),
                 (
-                    "  /code   code here     /chat   normal chat     @   files     /   commands\n",
+                    "  /team   explore → code → review    /code   solo    /chat    /team demo\n",
                     "cyan",
                 ),
                 (

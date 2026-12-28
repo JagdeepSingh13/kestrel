@@ -5,7 +5,8 @@ from .runner import Report, Trial
 
 def variant_label(variant: str) -> str:
     return {
-        "production": "Production",
+        "production": "Solo coder",
+        "team": "Team",
         "bash": "Plain Bash",
         "kestrel": "Kestrel+tools",
         "coder": "Kestrel+Bash",
@@ -19,6 +20,16 @@ def detail(row: Trial) -> str:
         notes.append(row.diagnosis)
     if row.diagnosis == "no change" and not row.tool_calls:
         notes.append("no tool calls")
+    if row.variant == "team":
+        for role in ("explorer", "reviewer"):
+            state = row.role_stops.get(role, "skipped")
+            if role == "reviewer" and state == "final" and not row.review_inspected:
+                state = "no file read"
+            notes.append(f"{role} {state}")
+        if "handoff_rows" in row.model_fields_set:
+            notes.append(f"checklist rows {row.handoff_rows}")
+        if row.review_outcome:
+            notes.append(row.review_outcome.splitlines()[0])
     if row.stop and row.stop != "final":
         notes.append(row.stop)
     if row.checks and row.variant not in ("bash", "hybrid", "coder"):
@@ -57,11 +68,10 @@ def delta(label: str, new: dict[str, Trial], old: dict[str, Trial]) -> str:
         return f"{label}: no completed pairs"
     gained = [t for t in paired if new[t].verdict == "passed" and old[t].verdict != "passed"]
     lost = [t for t in paired if old[t].verdict == "passed" and new[t].verdict != "passed"]
-    cost = sum(new[t].tokens - old[t].tokens for t in paired)
     seconds = sum(new[t].seconds - old[t].seconds for t in paired)
     return (
         f"{label}: {len(gained)} gained, {len(lost)} lost · {len(paired)} paired "
-        f"· {cost:+,} tokens · {seconds:+.1f}s"
+        f"· {seconds:+.1f}s"
         + (f" · gained {', '.join(gained)}" if gained else "")
         + (f" · lost {', '.join(lost)}" if lost else "")
     )
@@ -82,13 +92,23 @@ def summary(report: Report) -> list[str]:
             continue
         solved = sum(r.verdict == "passed" for r in rows)
         seconds = sum(r.seconds for r in rows)
-        calls = sum(r.model_calls for r in rows)
-        tokens = sum(r.tokens for r in rows)
+        regressions = sum(r.verdict == "regression" for r in rows)
         lines.append(
             f"{variant_label(variant)}: {solved}/{len(rows)} passed in {seconds:.1f}s "
-            f"· {calls} model calls · {tokens:,} tokens"
-            + (f" · {tokens / solved:,.0f} tokens/solve" if solved else "")
+            f"· {seconds / len(rows):.1f}s/task · {regressions} regressions"
         )
+        if variant in ("production", "team"):
+            edited = [r for r in rows if r.changed is True]
+            if all(r.changed is not None for r in rows):
+                checked = sum(r.checks in ("passed", "failed") for r in edited)
+                lines.append(
+                    f"  Changed {len(edited)}/{len(rows)} · final checks {checked}/{len(edited)}"
+                )
+            if variant == "team":
+                reviewed = sum(
+                    r.review_inspected and r.role_stops.get("reviewer") == "final" for r in rows
+                )
+                lines.append(f"  Completed reviews with a file read {reviewed}/{len(rows)}")
         if report.tasks and variant not in ("raw", "bash", "hybrid", "coder"):
             failed = [r for r in rows if r.failed_checks]
             recovered = sum(r.verdict == "passed" for r in failed)
@@ -97,6 +117,10 @@ def summary(report: Report) -> list[str]:
                 lines.append(f"  Solved after failed checks {recovered}/{len(failed)}")
             if gaps:
                 lines.append(f"  Passing checks with failed grade {gaps}")
+    if "team" in report.variants and "production" in report.variants:
+        lines.append(
+            delta("Team vs solo", completed(report, "team"), completed(report, "production"))
+        )
     if "production" in report.variants and "kestrel" in report.variants:
         lines.append(
             delta(

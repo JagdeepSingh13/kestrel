@@ -60,6 +60,12 @@ COMMANDS = {
     "model": Command(models.model, "Local or OpenRouter", options=("search",)),
     "chat": Command(workspace.chat, "Return to chat"),
     "code": Command(workspace.code, "Start coding here or in a subfolder"),
+    "team": Command(
+        workspace.team,
+        "Explore, code, review · /team demo to try",
+        local_only=True,
+        options=("demo",),
+    ),
     "tools": Command(workspace.tools, "Inspect tools and permissions"),
     "workspace": Command(
         workspace.switch_workspace, "Choose a folder or reset with /", local_only=True

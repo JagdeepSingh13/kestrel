@@ -118,6 +118,7 @@ async def run_agent(
     progress: Progress | None = None,
     snapshot: Callable[[], Snapshot | None] | None = None,
     evidence: FileEvidence | None = None,
+    finalize: Callable[[str], str] | None = None,
 ) -> RunResult:
     """Escalate stalled runs. Return backend errors and propagate cancellation."""
     if ladder is None:
@@ -139,7 +140,7 @@ async def run_agent(
     last_failed = False
 
     def handle_reply(message: Message, step: int, at_limit: bool) -> StopReason | Signal | None:
-        nonlocal nudged
+        nonlocal nudged, answer
         text = message.content or ""
         gap = progress.completion(text) if progress and not last_denied else None
         nudge = None
@@ -164,6 +165,9 @@ async def run_agent(
 
         if nudge and at_limit:
             return StopReason.budget
+        if finalize and not nudge:
+            text = finalize(text)
+            message = message.model_copy(update={"content": text})
         if text.strip():
             context.add(message.model_copy(update={"reasoning": None}))
         if nudge:
@@ -176,6 +180,7 @@ async def run_agent(
                 {"kind": kind, "said": text[-200:]},
             )
             return None
+        answer = text
         bus.emit(EventType.final, step, {"answer": text})
         return StopReason.final
 
@@ -326,8 +331,6 @@ async def run_agent(
                 continue
             if isinstance(outcome, StopReason):
                 reason = outcome
-                if reason is StopReason.final:
-                    answer = response.message.content or ""
                 break
 
             signal = outcome

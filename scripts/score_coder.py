@@ -13,7 +13,8 @@ def scorecard(rounds: list[Report]) -> str:
     """Refuse to silently mix settings, duplicate trials or drop failures."""
     first = rounds[0]
     tasks = first.tasks
-    variants = ("kestrel", "production")
+    variants = ("production", "team") if "team" in first.variants else ("kestrel", "production")
+    labels = ("Solo", "Team") if "team" in first.variants else ("Structured", "Production")
     traces: set[str] = set()
     rows: dict[str, list[Trial]] = {v: [] for v in variants}
     for report in rounds:
@@ -42,25 +43,22 @@ def scorecard(rounds: list[Report]) -> str:
                 rows[variant].append(trial)
 
     lines = [
-        "| Agent | Passed | Regressions | No change | Timeouts |"
-        " Median | p90 | Tokens | Tokens/solve |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Agent | Passed | Regressions | No change | Timeouts | Median | p90 | Total |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for variant, trials in rows.items():
+    for label, trials in zip(labels, rows.values(), strict=True):
         passed = sum(t.verdict == "passed" for t in trials)
         regressions = sum(t.verdict == "regression" for t in trials)
         unchanged = sum(t.diagnosis == "no change" for t in trials)
         timeouts = sum(t.verdict == "timeout" for t in trials)
         times = sorted(t.seconds for t in trials)
         p90 = times[math.ceil(0.9 * len(times)) - 1]
-        tokens = sum(t.tokens for t in trials)
-        cost = f"{tokens / passed:,.0f}" if passed else "undefined"
         lines.append(
-            f"| {variant} | {passed}/{len(trials)} | {regressions} | {unchanged} | "
-            f"{timeouts} | {median(times):.1f}s | {p90:.1f}s | {tokens:,} | {cost} |"
+            f"| {label} | {passed}/{len(trials)} | {regressions} | {unchanged} | "
+            f"{timeouts} | {median(times):.1f}s | {p90:.1f}s | {sum(times):.1f}s |"
         )
 
-    lines.extend(["", "| Task | Structured | Production |", "|---|---|---|"])
+    lines.extend(["", f"| Task | {labels[0]} | {labels[1]} |", "|---|---|---|"])
     for task in tasks:
         results = [
             " ".join("pass" if t.verdict == "passed" else "fail" for t in trials if t.task == task)
@@ -77,18 +75,14 @@ def scorecard(rounds: list[Report]) -> str:
             if actual != (baseline[task].verdict == "passed"):
                 (wins if actual else losses).append(task)
         lines.append(
-            f"- Round {index} · structured {sum(t.verdict == 'passed' for t in baseline.values())}"
-            f"/{len(tasks)} · production {sum(t.verdict == 'passed' for t in production.values())}"
+            f"- Round {index} · {labels[0]} {sum(t.verdict == 'passed' for t in baseline.values())}"
+            f"/{len(tasks)} · {labels[1]} {sum(t.verdict == 'passed' for t in production.values())}"
             f"/{len(tasks)} · gained {', '.join(wins) or 'none'}"
             f" · lost {', '.join(losses) or 'none'}"
         )
-    approvals = sum(t.approvals for t in rows["production"])
-    lines.extend(
-        [
-            "",
-            f"Simulated approvals per production run · {approvals / len(rows['production']):.2f}",
-        ]
-    )
+    for label, trials in zip(labels, rows.values(), strict=True):
+        approvals = sum(t.approvals for t in trials)
+        lines.append(f"- {label} · {approvals / len(trials):.2f} simulated approvals per attempt")
     return "\n".join(lines)
 
 
