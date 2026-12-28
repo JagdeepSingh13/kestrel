@@ -1,7 +1,7 @@
 # Working on Kestrel
 
 Start with [development and architecture](CONTRIBUTING.md), [usage](docs/USAGE.md)
-and the [proposed roadmap](docs/ROADMAP.md). Plan one milestone at a time.
+and the [project priorities](docs/ROADMAP.md). Plan one milestone at a time.
 Get approval for the plan before implementation and discuss new dependencies
 first. Prototype CLI changes in a real terminal before replacing existing UI.
 

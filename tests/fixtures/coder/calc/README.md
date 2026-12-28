@@ -1,5 +1,5 @@
-# calc
+# Calculator repair fixture
 
-A tiny library for the coder agent to fix. `mean` has a bug; `tests/test_stats.py` finds it.
-
-Make a disposable copy of this folder to keep the fixture unchanged. Open a terminal in the copy, run `kestrel code` and ask “Fix the failing test.”
+The mean calculation is intentionally broken. Copy this folder to a temporary
+directory before editing. Run `python3 -m unittest` there to reproduce the
+failure. A correct repair passes all three tests without changing them.

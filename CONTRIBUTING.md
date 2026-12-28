@@ -1,32 +1,50 @@
 # Developing Kestrel
 
-Use Python 3.12+ and uv. From the checkout, run `uv sync --locked` and
-`uv run kestrel --help`. For a command that follows your edits from any
-directory, run `uv tool install --python 3.12 --editable .`.
+## Set up a checkout
 
-## Follow a repair
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run
+the following from the repository root. Python 3.12 is the minimum version.
 
-1. [CLI](src/kestrel/cli/app.py) selects a project and model.
-   [Shell](src/kestrel/cli/shell.py) handles input. The [command registry](src/kestrel/cli/commands/registry.py)
-   drives dispatch, help and completion.
-2. [Runtime](src/kestrel/runtime.py) combines the [agent YAML](src/kestrel/agents/builtin/),
-   permissions, model choices and event log for one request. A session groups
-   multiple requests. [Team mode](src/kestrel/team.py) runs the read-only
-   Explorer, Coder and read-only Reviewer in separate contexts. Only the
-   Coder can request edits or shell commands.
-3. [Context](src/kestrel/core/context.py) fits messages and tool descriptions
-   to the window. [Providers](src/kestrel/providers/) translate the wire format.
-   The [loop](src/kestrel/core/loop.py) handles replies, budgets, retries and
-   [model changes](src/kestrel/ladder.py).
-4. [Reliability](src/kestrel/reliability/) handles malformed calls, repeated
-   actions and edit evidence. [Permissions](src/kestrel/safety/permissions.py)
-   gate execution. [Tools](src/kestrel/tools/) return results as untrusted data.
-5. [Events](src/kestrel/core/events.py) feed the terminal and redacted JSONL log.
-   [Inspection](src/kestrel/core/inspection.py) compares saved runs.
-   [Evaluations](evals/README.md) grade the resulting files independently.
+```sh
+uv sync --locked
+uv run kestrel --help
+uv run pytest
+```
 
-Watch a scripted model reproduce a failure, edit a temporary copy and rerun
-the tests locally. The file and process tools are real.
+The default tests run offline. To use this checkout's CLI from other folders,
+run `uv tool install --python 3.12 --editable .`. For a live demonstration,
+install Ollama, start `kestrel` and type `/team demo`.
+
+## Repository map
+
+| Location | Responsibility |
+|---|---|
+| [src/kestrel/cli](src/kestrel/cli/) | Terminal entry points, slash commands and interactive display |
+| [src/kestrel/agents](src/kestrel/agents/) | Built-in YAML profiles, loading and validation |
+| [src/kestrel/core](src/kestrel/core/) | Agent loop, context budget, event records and shared types |
+| [src/kestrel/providers](src/kestrel/providers/) | Model discovery, capability checks and streaming responses |
+| [src/kestrel/tools](src/kestrel/tools/) | File, shell, document, web and MCP tools |
+| [src/kestrel/safety](src/kestrel/safety/) | Workspace paths, permission checks and log redaction |
+| [src/kestrel/reliability](src/kestrel/reliability/) | Tool-call repairs, edit tracking, handoff and review validation |
+| [src/kestrel/memory](src/kestrel/memory/) | Saved project conversations and run IDs |
+| [evals](evals/) | Benchmark runner, fixtures, isolated workers and paired results |
+| [tests](tests/) | Offline regression suite, scripted providers and opt-in live checks |
+| [scripts](scripts/) | Developer utilities for driving a real terminal |
+
+## Follow a request
+
+The [CLI](src/kestrel/cli/app.py) selects a workspace and model.
+[Shell](src/kestrel/cli/shell.py) manages interactive turns. The
+[Python API](src/kestrel/__init__.py) exposes `run` and `run_team`.
+
+Both paths use the [runtime](src/kestrel/runtime.py) to prepare tools,
+permissions, context and a per-run event log. The [loop](src/kestrel/core/loop.py)
+asks the provider for one step at a time and checks permissions before running
+tools. The [team handoff](src/kestrel/team.py) collects file hints. The
+[validator](src/kestrel/reliability/handoff.py) checks reviewer citations.
+See [what crosses role boundaries](docs/USAGE.md#local-team).
+
+Run a scripted repair with real file tools and a temporary calculator copy.
 
 ```sh
 uv run pytest -qs tests/integration/test_runtime.py -k coder_repairs
@@ -39,13 +57,13 @@ uv run ruff check .
 uv run ruff format --check .
 uv run pyright
 uv run pytest
+uv build
 ```
 
-CI runs these checks on Linux, macOS and Windows. Add regression coverage
-for behavior changes. Default tests use scripted responses. Mark tests needing
+Keep checks for new behavior close to the affected module. Mark tests requiring
 external services with `pytest.mark.live` and select them with `-m live`.
-Keep the failing calculator fixture intact. Use a disposable copy for demos.
+The calculator fixture intentionally fails. Work on a copy.
 
-Update the [usage guide](docs/USAGE.md) for interface changes. Attach paired
-results to performance claims. Review logs for private data before sharing
-[issues](https://github.com/JagdeepSingh13/kestrel/issues).
+Update [usage](docs/USAGE.md) when changing commands. For performance claims,
+attach a [paired report](evals/README.md) and describe the model, budgets
+and task selection. Keep private traces and credentials out of Git.

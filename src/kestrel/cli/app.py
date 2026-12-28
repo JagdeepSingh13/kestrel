@@ -6,7 +6,7 @@ import shutil
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 import httpx
 import typer
@@ -18,6 +18,7 @@ from kestrel.__about__ import __app_name__, __version__
 from kestrel.agents.loader import AgentError, load_agent
 from kestrel.cli import agent_run
 from kestrel.cli.agent_run import start_run
+from kestrel.cli.evaluation import eval_coding
 from kestrel.cli.ui.frontend import CliFrontend
 from kestrel.cli.ui.output import console, describe_usage, err_console, print_reports, stream_answer
 from kestrel.cli.ui.trace import (
@@ -93,9 +94,9 @@ def main(
     ] = False,
     resume: ResumeOption = None,
 ) -> None:
-    """Kestrel: local-first agent harness for small local models.
+    """Kestrel runs coding agents on local models.
 
-    Run kestrel in a project. Use kestrel code for coding or kestrel --resume to continue.
+    Run kestrel in a project, then try /code or /team demo. Use kestrel --resume to continue.
     """
     if ctx.invoked_subcommand is not None:
         return
@@ -109,7 +110,7 @@ def main(
 def chat(
     model: ModelOption = None, provider: ProviderOption = None, resume: ResumeOption = None
 ) -> None:
-    """Open the interactive shell: talk to a model, use /commands."""
+    """Open the interactive shell. Type /help to see commands."""
     _start_shell(model=model, provider=provider, resume=resume)
 
 
@@ -424,90 +425,4 @@ def _agent_rungs(
         raise typer.Exit(2) from None
 
 
-@app.command("eval")
-def eval_coding(
-    model: str = typer.Option("qwen3:8b", "--model", "-m"),
-    task: str | None = typer.Option(None, help="Run one task by ID."),
-    variant: Literal["bash", "kestrel", "coder", "production", "team"] | None = typer.Option(
-        None, "--variant", help="Run only one approach."
-    ),
-    suite: Literal["smoke", "repo", "extended", "handoff", "holdout"] = typer.Option(
-        "repo", help="Choose smoke (5), repo (3), handoff (5), extended (15) or holdout (2)."
-    ),
-    across_models: bool = typer.Option(
-        False, "--across-models", help="Allow different models with the same harness and tasks."
-    ),
-    require_edit: bool = typer.Option(
-        False,
-        "--require-edit",
-        help="Experiment with the existing edit requirement on production trials.",
-    ),
-    reverse: bool = typer.Option(
-        False, "--reverse", help="Start paired runs with the team instead of solo."
-    ),
-    shell_comparison: bool = typer.Option(False, "--shell-comparison", hidden=True),
-    list_tasks: bool = typer.Option(False, "--list", help="List tasks without loading a model."),
-    report_path: Annotated[
-        Path | None, typer.Option("--report", help="Read a saved JSON report offline.")
-    ] = None,
-    compare: Annotated[
-        Path | None, typer.Option(help="Compare with an earlier JSON report.")
-    ] = None,
-) -> None:
-    """Compare local coding agents. Repository suites require Docker."""
-    from kestrel.cli.project import local_models
-    from kestrel_evals import reporting
-    from kestrel_evals.runner import BACKEND, REPO_VARIANTS, Report, Trial, evaluate, selection
-
-    def progress(row: Trial) -> None:
-        typer.echo(reporting.detail(row))
-
-    try:
-        if across_models and not compare:
-            raise ValueError("--across-models requires --compare.")
-        if require_edit and (
-            report_path or suite == "smoke" or variant not in (None, "production", "team")
-        ):
-            raise ValueError("--require-edit needs a live production trial.")
-        if reverse and (variant or suite == "smoke" or report_path):
-            raise ValueError("--reverse requires a paired repository run.")
-        if shell_comparison and suite == "smoke":
-            raise ValueError("Shell comparisons require repository tasks.")
-        previous = Report.model_validate_json(compare.read_bytes()) if compare else None
-        if report_path:
-            report = Report.model_validate_json(report_path.read_bytes())
-            path = report_path
-            for row in report.trials:
-                progress(row)
-        else:
-            tasks = selection(suite, task)
-            if list_tasks:
-                for item in tasks:
-                    typer.echo(f"{item.id:12} {item.prompt.strip()}")
-                return
-            with local_models("ollama", BACKEND, model) as names:
-                if model not in names or "cloud" in model.lower():
-                    raise RuntimeError("Choose an installed local model from ollama list.")
-                report, path = asyncio.run(
-                    evaluate(
-                        model,
-                        progress,
-                        task,
-                        suite=suite,
-                        require_edit=require_edit,
-                        variants=(variant,)
-                        if variant
-                        else REPO_VARIANTS[::-1]
-                        if reverse
-                        else None,
-                    )
-                )
-        for line in reporting.summary(report):
-            typer.echo(line)
-        typer.echo(f"Report: {path}")
-        if previous:
-            for line in reporting.compare(report, previous, across_models=across_models):
-                typer.echo(line)
-    except (RuntimeError, ValueError, OSError) as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
+app.command("eval")(eval_coding)

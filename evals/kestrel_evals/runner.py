@@ -4,27 +4,21 @@ import asyncio
 import hashlib
 import json
 import os
-import subprocess
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
-from typing import Literal
 
 import yaml
-from pydantic import BaseModel
 
-from kestrel.__about__ import __version__
-from kestrel.agents.loader import load_builtin, parse_agent
+from kestrel.agents.loader import load_builtin
 from kestrel.agents.schema import AgentConfig, Limits
 from kestrel.core.config import BUILTIN_PROVIDERS, ProviderConfig, default_data_dir
-from kestrel.core.events import new_run_id, read_events, runs_dir
+from kestrel.core.events import new_run_id
 from kestrel.core.types import (
     ConfirmAnswer,
     Event,
-    EventType,
     ProviderError,
     RunResult,
     StopReason,
@@ -38,23 +32,30 @@ from kestrel.reliability.progress import Progress
 from kestrel.runtime import execute
 from kestrel.safety.paths import Workspace
 from kestrel.team import Handoff
-from kestrel.tools.registry import OutsideError, Tool, ToolContext, ToolRegistry, tool
+from kestrel.tools.registry import OutsideError, Tool, tool
 
 from . import sandbox, shell_eval
-from .baselines import baseline
+from .reports import (
+    LIMITS,
+    REPO_TOOLS,
+    REPO_VARIANTS,
+    TOOLS,
+    VARIANTS,
+    Report,
+    Suite,
+    Trial,
+    Variant,
+    new_report,
+)
 from .repositories import Repo, grade, repositories
 from .smoke_grader import Task, check, smoke
 
-type Variant = Literal["raw", "basic", "kestrel", "bash", "hybrid", "coder", "production", "team"]
-VARIANTS: tuple[Variant, ...] = ("kestrel",)
-REPO_VARIANTS: tuple[Variant, ...] = ("production", "team")
-SUPPORTED = {*REPO_VARIANTS, "kestrel", "bash", "coder"}
+SUPPORTED = {*REPO_VARIANTS, "kestrel"}
 
 
 def production_agent() -> AgentConfig:
     """Ignore user overrides and fail closed if the shipped tool set changes."""
-    data = files("kestrel.agents").joinpath("builtin", "coder.yaml").read_text("utf8")
-    config = parse_agent(data, "builtin/coder.yaml")
+    config = load_builtin("coder")
     if (
         config.tools != ["read_file", "edit_file", "write_file", "search_files", "run_shell"]
         or config.mcp
@@ -64,12 +65,6 @@ def production_agent() -> AgentConfig:
 
 
 BACKEND = BUILTIN_PROVIDERS["ollama"]
-TOOLS = ["read_file", "edit_file"]
-LIMITS = Limits(max_steps=10, max_wall_seconds=120)
-
-
-REPO_TOOLS = [*TOOLS, "search_files", "list_dir"]
-type Suite = Literal["smoke", "repo", "extended", "handoff", "holdout"]
 
 
 def selection(suite: Suite, task_id: str | None) -> list[Task | Repo]:
@@ -99,167 +94,13 @@ def selection(suite: Suite, task_id: str | None) -> list[Task | Repo]:
 
 
 def coding_instructions(repo: bool = False) -> str:
-    """Legacy structured-tool comparison, independent of the production shell coder."""
+    """Structured tool instructions for the smoke suite and older comparisons."""
     return (
         "Read the target with read_file. Apply the smallest correct fix with edit_file. "
         "Run run_tests to verify it. Inspect failures before editing again. "
         "Report only observed results."
         + (" Use list_dir and search_files to locate unknown files." if repo else "")
     )
-
-
-class Trial(BaseModel):
-    task: str
-    variant: Variant
-    verdict: str = "pending"
-    steps: int = 0
-    seconds: float = 0
-    trace: str | None = None
-    stop: str = ""
-    model_calls: int = 0
-    tool_calls: int = 0
-    tokens: int = 0
-    prompt_hash: str = ""
-    unchanged: int = 0
-    checks: str | None = None
-    edits: int = 0
-    approvals: int = 0
-    patch_calls: int = 0
-    skipped_commands: int = 0
-    reused_reads: int = 0
-    destructive_edits: int = 0
-    tool_errors: int = 0
-    failed_checks: int = 0
-    nudges: int = 0
-    repairs: int = 0
-    diagnosis: str = ""
-    role_traces: dict[str, str] = {}
-    role_seconds: dict[str, float] = {}
-    role_stops: dict[str, str] = {}
-    review_inspected: bool = False
-    handoff_rows: int = 0
-    review_outcome: str | None = None
-    changed: bool | None = None
-
-    def collect(self) -> None:
-        """Measure recorded requests, including interrupted trials."""
-        if not self.trace:
-            return
-        log = runs_dir(os.environ) / f"{self.trace}.jsonl"
-        if not log.exists():
-            return
-        public_step = None
-        for event in read_events(log):
-            if event.type == EventType.loop_warning and event.data.get("signal") == "shell_guard":
-                self.skipped_commands += 1
-            if event.type == EventType.progress:
-                self.reused_reads += int(bool(event.data.get("read_reused")))
-                if isinstance(count := event.data.get("destructive_edits"), int):
-                    self.destructive_edits += count
-            if event.type == EventType.model_request:
-                self.model_calls += 1
-                if not self.prompt_hash:
-                    self.prompt_hash = hashlib.sha256(
-                        json.dumps(event.data.get("messages"), sort_keys=True).encode()
-                    ).hexdigest()
-            elif event.type == EventType.tool_call:
-                self.tool_calls += 1
-                args = event.data.get("arguments")
-                if (
-                    event.data.get("name") == "run_shell"
-                    and isinstance(args, dict)
-                    and str(args.get("command", "")).lstrip().startswith("apply_patch ")
-                ):
-                    self.patch_calls += 1
-                if (
-                    self.variant in REPO_VARIANTS
-                    and event.data.get("name") == "run_shell"
-                    and isinstance(args, dict)
-                    and args.get("command") == shell_eval.CHECK
-                ):
-                    public_step = event.step
-                if event.data.get("name") == "run_tests":
-                    self.checks = "unchecked"
-            elif event.type == EventType.nudge:
-                self.nudges += 1
-            elif event.type == EventType.repair:
-                self.repairs += 1
-            elif event.type == EventType.tool_result:
-                failed = bool(event.data.get("is_error"))
-                self.tool_errors += int(failed)
-                self.unchanged += int(bool(event.data.get("unchanged")))
-                if event.data.get("name") == "run_tests" or public_step == event.step:
-                    self.failed_checks += int(failed)
-                    self.checks = "failed" if failed else "passed"
-                elif (
-                    self.variant not in REPO_VARIANTS
-                    and event.data.get("name") == "edit_file"
-                    and not failed
-                ):
-                    self.edits += 1
-                    self.checks = "unchecked"
-            elif event.type == EventType.progress and self.variant in (
-                "production",
-                "team",
-                "coder",
-            ):
-                if event.data.get("changed"):
-                    self.edits += 1
-                    self.checks = "unchecked"
-                if self.variant == "coder" and event.data.get("check"):
-                    if event.data.get("verified_revision") is not None:
-                        self.checks = "passed"
-                    elif event.data.get("check_failed"):
-                        self.checks = "failed"
-                        self.failed_checks += 1
-            elif event.type == EventType.run_end:
-                if isinstance(checks := event.data.get("checks"), str):
-                    self.checks = checks
-                for key in ("prompt_tokens", "completion_tokens"):
-                    count = event.data.get(key)
-                    if isinstance(count, int):
-                        self.tokens += count
-
-
-def revision() -> str:
-    """Identify an editable source checkout without inspecting the user's project."""
-    repo = Path(__file__).resolve().parents[2]
-    if not (repo / ".git").exists() or not (repo / "src/kestrel").is_dir():
-        return "installed"
-
-    def git(*args: str) -> str:
-        return subprocess.check_output(
-            ["git", "--no-optional-locks", *args],
-            cwd=repo,
-            text=True,
-            timeout=3,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-
-    try:
-        return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
-    except (OSError, subprocess.SubprocessError):
-        return "unknown"
-
-
-class Report(BaseModel):
-    suite: Suite = "smoke"
-    shell_image: str | None = None
-    tools_by_variant: dict[str, list[str]] = {}
-    image: str | None = None
-    tasks: list[str] = []
-    version: str = __version__
-    profile: Profile
-    revision: str = ""
-    suite_hash: str = ""
-    source_hash: str = ""
-    thinking: bool = False
-    variants: tuple[Variant, ...] = VARIANTS
-    agent_tools: list[str] = [*TOOLS, "run_tests"]
-    limits: Limits = LIMITS
-    temperature: float = 0
-    require_edit: bool = False
-    trials: list[Trial] = []
 
 
 def public_tool(task: Task | Repo, root: Path) -> Tool:
@@ -325,30 +166,15 @@ async def agent(
         config = shipped.model_copy(
             update={"tools": shipped.tools[:-1], "temperature": 0.0, "limits": limits}
         )
-        action = shell_eval.shell_tool(task, root, production=True)
+        action = shell_eval.shell_tool(task, root)
         progress = Progress.for_task(instruction, shell_eval.CHECK)
         if require_edit:
             progress.requires_edit = True
             progress.inferred = False
-    elif row.variant == "coder":
-        if not isinstance(task, Repo):
-            raise ValueError("Coder requires a repository task.")
-        # Never register host Bash in an unattended trial.
-        config = AgentConfig(
-            name="coder", tools=[], system=shell_eval.CODER_PROMPT, temperature=0, limits=limits
-        )
-        shell = shell_eval.shell_tool(task, root, patches=True)
-        action = replace(shell, spec=shell.spec.model_copy(update={"name": "run_shell"}))
-        instruction = instruction.replace(
-            "Use run_tests for public checks.", f"Run public checks with {shell_eval.CHECK}."
-        )
     else:
         action = public_tool(task, root)
-
-    if isinstance(task, Repo) and row.variant not in REPO_VARIANTS:
-        progress = Progress(
-            True, shell_eval.CHECK if row.variant == "coder" else None, require_check=True
-        )
+        if isinstance(task, Repo):
+            progress = Progress(True, require_check=True)
 
     handoff = Handoff()
     workspace = (
@@ -419,7 +245,6 @@ async def agent(
         result = await execute(
             confirm=confirm,
             on_event=track,
-            shell_root="/work" if row.variant == "coder" else None,
             progress=progress,
             task=instruction,
             explorer=explorer,
@@ -472,25 +297,7 @@ async def trial(
             (root / name).write_text(text, encoding="utf8")
         start = time.monotonic()
         try:
-            async with asyncio.timeout(None if variant == "team" else limits.max_wall_seconds):
-                if variant in ("kestrel", "coder", "production", "team"):
-                    await agent(task, root, profile, row, limits, require_edit=require_edit)
-                else:
-                    async with open_provider("ollama", BACKEND) as provider:
-                        row.trace = new_run_id()
-                        assert isinstance(task, Repo)
-                        registry = ToolRegistry(
-                            [shell_eval.shell_tool(task, root)],
-                            ToolContext(workspace=Workspace.open(root), env={}),
-                        )
-                        row.steps, row.stop = await baseline(
-                            task,
-                            provider,
-                            profile.model,
-                            registry,
-                            limits.max_steps,
-                            row.trace,
-                        )
+            await agent(task, root, profile, row, limits, require_edit=require_edit)
             if row.verdict == "pending":
                 if isinstance(task, Repo):
                     row.verdict = await grade(task, root, hidden=True)
@@ -549,7 +356,7 @@ async def evaluate(
         raise RuntimeError("Choose distinct variants.")
     if suite != "smoke":
         await sandbox.preflight()
-    if {"bash", "coder", "production", "team"}.intersection(variants):
+    if set(REPO_VARIANTS).intersection(variants):
         if suite == "smoke":
             raise RuntimeError("Shell comparisons require repository tasks.")
         probe_output = await sandbox.run(
@@ -562,7 +369,7 @@ async def evaluate(
     profile = await probe("ollama", BACKEND.base_url, model)
     if profile.native_tools is False:
         raise RuntimeError(f"{model} lacks native tool support.")
-    report = await asyncio.to_thread(_report, profile, variants)
+    report = await asyncio.to_thread(new_report, profile, variants)
     report.limits = limits
     report.require_edit = require_edit
     report.suite = suite
@@ -574,15 +381,13 @@ async def evaluate(
             else [*REPO_TOOLS, "run_tests"]
         )
         report.image = sandbox.IMAGE
-        if {"bash", "coder", "production", "team"}.intersection(variants):
+        if set(REPO_VARIANTS).intersection(variants):
             report.shell_image = shell_eval.IMAGE
             for variant in variants:
                 report.tools_by_variant[variant] = {
-                    "coder": ["run_shell"],
                     "kestrel": [*REPO_TOOLS, "run_tests"],
                     "production": production_agent().tools,
                     "team": [*production_agent().tools, "list_dir"],
-                    "bash": ["bash"],
                 }.get(variant, report.agent_tools)
         report.suite_hash = hashlib.sha256(
             b"".join(
@@ -616,37 +421,3 @@ async def evaluate(
             if row.verdict == "infrastructure error":
                 raise RuntimeError(f"Backend or sandbox error. Incomplete results in {path}")
     return report, path
-
-
-def _report(profile: Profile, variants: tuple[Variant, ...]) -> Report:
-    import kestrel
-
-    package = Path(kestrel.__file__).resolve().parent
-    suite = Path(__file__).resolve().parent
-    digest = hashlib.sha256()
-    for source in sorted(
-        [
-            *package.rglob("*.py"),
-            *(package / "agents" / "builtin").glob("*.yaml"),
-            *suite.glob("*.py"),
-            suite / "workers" / "worker.txt",
-            suite / "workers" / "bash_worker.txt",
-        ]
-    ):
-        digest.update(
-            (
-                source.relative_to(package)
-                if source.is_relative_to(package)
-                else Path("evals") / source.name
-            )
-            .as_posix()
-            .encode()
-        )
-        digest.update(source.read_bytes())
-    return Report(
-        profile=profile,
-        revision=revision(),
-        variants=variants,
-        source_hash=digest.hexdigest(),
-        suite_hash=hashlib.sha256((suite / "tasks" / "smoke.yaml").read_bytes()).hexdigest(),
-    )

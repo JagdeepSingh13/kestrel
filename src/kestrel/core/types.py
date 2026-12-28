@@ -35,7 +35,7 @@ class ToolCall(_Model):
     """A request from the model to run one tool.
 
     `name` is not validated against a pattern: models misspell tool names, and the
-    reliability layer (M4) needs to see the misspelling to repair it.
+    reliability layer needs to see the misspelling to repair it.
     """
 
     id: str
@@ -84,7 +84,7 @@ class ToolSpec(_Model):
     (e.g. `write_file`'s `overwrite`)."""
     text_args: list[str] = Field(default_factory=list[str])
     """String arguments that hold free text (a file's content, code). Only these may have
-    double-escaped new lines repaired (M4)."""
+    double-escaped new lines repaired."""
 
 
 class Usage(_Model):
@@ -160,7 +160,7 @@ class EventType(StrEnum):
 
     run_start = "run_start"
     profile = "profile"
-    """What Kestrel knew about the model when the run started (M4)."""
+    """What Kestrel knew about the model when the run started."""
     model_request = "model_request"
     model_delta = "model_delta"
     """A streamed piece of the reply. Live only: shown on screen, never written to the log."""
@@ -173,21 +173,21 @@ class EventType(StrEnum):
     context_trim = "context_trim"
     loop_warning = "loop_warning"
     web = "web"
-    """A web search, fetch (or block), or research summary from inside a tool (M4.1)."""
+    """A web search, fetch (or block), or research summary from inside a tool."""
     test_run = "test_run"
-    """A `run_tests` call (M5.5): command, exit code, seconds and the full output (the
+    """A `run_tests` call: command, exit code, seconds and the full output (the
     model got a short version)."""
     mcp_start = "mcp_start"
-    """An MCP server was started for this run's agent (M5): server, command, tools."""
+    """An MCP server was started for this run's agent: server, command, tools."""
     step_up = "step_up"
-    """A stuck step went to a bigger model (M4.5): from, to, reason, detail."""
+    """A stuck step went to a bigger model: from, to, reason, detail."""
     step_down = "step_down"
-    """After a good step, back to the smaller model (M4.5)."""
+    """After a good step, back to the smaller model."""
     nudge = "nudge"
-    """A reply announced an action but called no tool; the model was asked again (M4.2)."""
+    """A reply announced an action but called no tool; the model was asked again."""
     stuck = "stuck"
     """The run cannot make progress (signal: repairs_exhausted, repeat, stall, ...).
-    M4 stops; M4.5 steps up to a bigger model."""
+    The runtime can stop or escalate to a configured model."""
     error = "error"
     final = "final"
     run_end = "run_end"
@@ -227,7 +227,7 @@ class ToolResult(_Model):
     unchanged: bool = False
     outside: bool = False
     """An error whose text came from outside Kestrel (an MCP server): still wrapped as
-    untrusted data, unlike Kestrel's own error messages (M5)."""
+    untrusted data, unlike Kestrel's own error messages."""
 
 
 class RunResult(_Model):
@@ -245,7 +245,7 @@ class RunResult(_Model):
 
 @dataclass(frozen=True)
 class Rung:
-    """One step of the model ladder (M4.5): which model answers, and how."""
+    """One step of the model ladder: which model answers, and how."""
 
     provider: "Provider"
     model: str
@@ -263,7 +263,7 @@ class Rung:
 
 
 class Ladder(Protocol):
-    """The models a run may use, smallest first (M4.5). The loop asks it which rung to
+    """The models a run may use, smallest first. The loop asks it which rung to
     use each step, and tells it when the run is stuck and how each step went."""
 
     def current(self) -> Rung:
@@ -328,7 +328,7 @@ class Frontend(Protocol):
         ...
 
     async def ask(self, question: str) -> str:
-        """Ask the user a question on the agent's behalf (used from M3)."""
+        """Ask the user a question on the agent's behalf."""
         ...
 
 

@@ -1,6 +1,6 @@
 """Offline diagnostics. Only score paired, completed attempts."""
 
-from .runner import Report, Trial
+from .reports import Report, Trial
 
 
 def variant_label(variant: str) -> str:

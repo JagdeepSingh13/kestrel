@@ -6,7 +6,7 @@ from pathlib import Path
 from statistics import median
 
 from kestrel_evals.reporting import compare, completed
-from kestrel_evals.runner import Report, Trial
+from kestrel_evals.reports import Report, Trial
 
 
 def scorecard(rounds: list[Report]) -> str:

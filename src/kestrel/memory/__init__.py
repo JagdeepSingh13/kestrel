@@ -1,1 +1,1 @@
-"""What Kestrel keeps between runs: saved sessions (M5); memory and recall (M6)."""
+"""Project session storage and retrieval."""

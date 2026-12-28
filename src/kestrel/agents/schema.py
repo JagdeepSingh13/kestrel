@@ -32,7 +32,7 @@ class AgentConfig(_Strict):
     name: str = Field(pattern=r"^[a-z0-9_-]{1,40}$")
     description: str = ""
     model: list[str] = Field(default_factory=list[str])
-    """Ordered: the first is used; later ones are the ladder (M4.5). Empty: the shell's model."""
+    """Ordered: the first is used; later ones are the ladder. Empty: the shell's model."""
     provider: str | None = None
     """Empty: the shell's current provider."""
     allow_cloud: bool = False
@@ -46,7 +46,7 @@ class AgentConfig(_Strict):
     """Optional project test command included in the prompt; execution still needs consent."""
 
     mcp: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
-    """MCP tools by server (M5): `{fs: [read_text_file, list_directory], git: ["*"]}`.
+    """MCP tools by server: `{fs: [read_text_file, list_directory], git: ["*"]}`.
     Servers are defined in your config only; they appear as `fs__read_text_file`."""
     permissions: dict[str, Literal["allow", "confirm", "deny"]] = Field(
         default_factory=dict[str, Literal["allow", "confirm", "deny"]]

@@ -479,6 +479,32 @@ def test_interactive_team_keeps_review_and_three_traces(shell_data_dir: Path) ->
     assert not shell.session.team
 
 
+def test_team_feedback_reaches_coder_only_on_followup(shell_data_dir: Path) -> None:
+    (shell_data_dir / "calc.py").write_text("def mean(values):\n    return 0")
+    claim = json.dumps(
+        dict(file="calc.py", line=2, source="return 0", input="mean([5])", expected=5, actual=0)
+    )
+    fake = FakeProvider(
+        [
+            FakeProvider.text("Target: calc.py | mean | compute mean"),
+            FakeProvider.text("Inspected"),
+            FakeProvider.tool_call("read_file", {"path": "calc.py"}),
+            FakeProvider.text(claim),
+            FakeProvider.text("Target: calc.py | mean | compute mean"),
+            FakeProvider.text("Follow-up"),
+            FakeProvider.tool_call("read_file", {"path": "calc.py"}),
+            FakeProvider.text("NO_FINDING"),
+        ]
+    )
+    shell, _ = make_shell([], fake)
+    shell.handle("/team Review mean")
+    assert len(fake.calls) == 4
+    shell.handle("Explain the previous finding")
+    assert 'source="reviewer"' in str(sent(fake, 5))
+    assert "mean([5])" in str(sent(fake, 5))
+    assert all("mean([5])" not in str(sent(fake, i)) for i in (4, 6))
+
+
 def test_team_demo_is_separate(shell_data_dir: Path) -> None:
     fake = FakeProvider(
         [

@@ -160,7 +160,7 @@ def parse_tool_call(index: int, raw: JSONValue) -> ToolCall:
 
 def tool_call_from_text(call_id: str, name: str, text: str) -> ToolCall:
     """A call whose arguments arrived as a JSON string. Text that is not a JSON object is
-    kept, with the reason, for the repair pipeline (M4): a model's broken call must not
+    kept, with the reason, for the repair pipeline: a model's broken call must not
     end the run."""
     arguments, error = parse_arguments(text)
     return ToolCall(

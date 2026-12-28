@@ -241,48 +241,7 @@ async def test_repo_preflight_before_inference(monkeypatch: pytest.MonkeyPatch):
         await runner.evaluate("mock", lambda row: None, suite="repo", variants=("raw",))
 
 
-@pytest.mark.parametrize(("variant", "shell"), [("bash", "bash"), ("coder", "run_shell")])
-async def test_only_kestrel_recovers_from_early_finish(
-    variant: runner.Variant, shell: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    import json
-
-    from kestrel_evals.repositories import Repo, repositories
-
-    task = repositories()[0]
-
-    async def worker(payload: str, *, worker_name: str, image: str) -> str:
-        sources, command = json.loads(payload)
-        assert command == "ls" and worker_name == "bash_worker.txt"
-        return json.dumps([0, "teams.py", sources])
-
-    async def grade(repo: Repo, root: Path, *, hidden: bool = False) -> str:
-        assert hidden
-        return "public failure"
-
-    monkeypatch.setattr(runner.sandbox, "run", worker)
-    monkeypatch.setattr(runner, "grade", grade)
-    fake = FakeProvider(
-        [
-            FakeProvider.tool_call(shell, {"command": "ls"}),
-            FakeProvider.text("Done."),
-            FakeProvider.text("Blocked: cannot edit."),
-        ]
-    )
-    install_backend(monkeypatch, tmp_path, fake)
-    row = await runner.trial(task, variant, Profile(backend="local", model="test"))
-    assert [t.name for t in fake.calls[0].tools] == [shell]
-    assert "Use run_tests" not in str(fake.calls[0].messages)
-    assert "teams.py" in str(fake.calls[1].messages[-1])
-    if variant == "coder":
-        assert "No workspace edit observed" in str(fake.calls[2].messages[-1])
-        assert row.nudges == 1
-    else:
-        assert row.nudges == 0 and len(fake.calls) == 2
-    assert row.verdict == "public failure"
-
-
-@pytest.mark.parametrize("legacy", ["raw", "basic", "hybrid"])
+@pytest.mark.parametrize("legacy", ["raw", "basic", "hybrid", "bash", "coder"])
 async def test_historical_approaches_are_read_only(legacy: runner.Variant) -> None:
     report = runner.Report(profile=Profile(backend="local", model="test"), variants=(legacy,))
     assert runner.Report.model_validate_json(report.model_dump_json()).variants == (legacy,)

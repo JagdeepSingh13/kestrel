@@ -46,7 +46,7 @@ class Session:
     """Print the model's thinking, dimmed (`/model think show|hide`)."""
     think: bool = False
     """Let the model think before answering (`/model think on|off`). Off by default: on a
-    laptop, thinking can take a minute per step (owner decision, M4)."""
+    laptop, thinking can take a minute per step."""
     conversation: ContextManager = field(default_factory=lambda: ContextManager(None))
     """Every turn so far, tool calls and results included. Trimmed when sent, never here."""
     ladder: list[str] = field(default_factory=list[str])
@@ -56,7 +56,7 @@ class Session:
     cloud: bool = False
     """`/model cloud on`: cloud models may be used this session (each cloud step still asks)."""
     session_id: str | None = None
-    """The saved session this conversation is (M5); created by its first kept turn."""
+    """The first kept turn creates the saved session."""
     seen_files: dict[Path, FileStamp] = field(default_factory=dict[Path, FileStamp])
     """Files the model has read in this conversation (an edit needs a fresh read)."""
 
@@ -102,12 +102,12 @@ class Shell:
         self.box: BottomBox | None = None
         """The input box fixed at the bottom of the terminal (`cli.ui.tui`), when running."""
         self.sessions = SessionStore(sessions_db(default_data_dir(env)), Redactor(env).text)
-        """Where conversations are saved after every kept turn (M5)."""
+        """Where conversations are saved after every kept turn."""
         self._mcp: McpHub | None = None
 
     @property
     def mcp(self) -> McpHub:
-        """The MCP servers of this shell, started as agents need them (M5)."""
+        """The MCP servers of this shell, started as agents need them."""
         if self._mcp is None:
             self._mcp = McpHub(
                 self.config.mcp_servers,

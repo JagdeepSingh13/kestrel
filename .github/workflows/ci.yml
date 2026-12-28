@@ -44,3 +44,7 @@ jobs:
 
       - name: Tests
         run: uv run pytest
+
+      - name: Build source archive and wheel
+        if: runner.os == 'Linux'
+        run: uv build

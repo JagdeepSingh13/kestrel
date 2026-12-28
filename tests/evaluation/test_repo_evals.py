@@ -165,7 +165,7 @@ async def test_bash_workspace_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     async def action(payload: str, *, worker_name: str, image: str) -> str:
         sources, command = json.loads(payload)
-        assert command == "edit" and worker_name == "bash_worker.txt"
+        assert command == "set -o pipefail\nedit" and worker_name == "bash_worker.txt"
         sources["teams.py"] = "changed"
         return json.dumps([0, "", sources])
 
@@ -173,7 +173,9 @@ async def test_bash_workspace_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     registry = ToolRegistry(
         [shell_tool(task, tmp_path)], ToolContext(workspace=Workspace.open(tmp_path), env={})
     )
-    result = await registry.execute(ToolCall(id="1", name="bash", arguments={"command": "edit"}))
+    result = await registry.execute(
+        ToolCall(id="1", name="run_shell", arguments={"command": "edit"})
+    )
     assert not result.is_error and (tmp_path / "teams.py").read_text() == "changed"
 
 
@@ -253,33 +255,8 @@ async def test_extended_grader(task: Repo, tmp_path: Path, monkeypatch: pytest.M
     assert await grade(task, tmp_path, hidden=True) == "passed"
 
 
-@pytest.mark.live
-async def test_real_patch_in_coder_container_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from kestrel.core.types import ToolCall
-    from kestrel.safety.paths import Workspace
-    from kestrel.tools.registry import ToolContext, ToolRegistry
-    from kestrel_evals.shell_eval import shell_tool
-
-    monkeypatch.setenv("DOCKER_CONFIG", DOCKER_CONFIG)
-    task = repositories()[0]
-    tmp_path = tmp_path / "work"
-    tmp_path.mkdir()
-    populate(task, tmp_path)
-    cmd = """apply_patch teams.py 'QUEUES.get(tag,' 'QUEUES.get(tag.strip().lower(),'"""
-    for enabled in (False, True):
-        registry = ToolRegistry(
-            [shell_tool(task, tmp_path, patches=enabled)],
-            ToolContext(workspace=Workspace.open(tmp_path), env={}),
-        )
-        result = await registry.execute(ToolCall(id="1", name="bash", arguments={"command": cmd}))
-        assert result.is_error != enabled
-        if not enabled:
-            assert (tmp_path / "teams.py").read_text() == task.files["teams.py"]
-    assert await grade(task, tmp_path, hidden=True) == "passed"
-
-
 def test_scorecard_matches_by_task_and_rejects_duplicate_or_incomplete_trials() -> None:
-    from scripts.score_coder import scorecard
+    from kestrel_evals.scorecard import scorecard
 
     report = runner.Report(
         profile=Profile(model="test", backend="local"),
@@ -319,7 +296,7 @@ async def test_production_container_public_check(tmp_path: Path, monkeypatch: py
     workspace = ContainerWorkspace.open(tmp_path / "fixture")
     populate(task, workspace.root)
     registry = ToolRegistry(
-        [shell_tool(task, workspace.root, production=True)],
+        [shell_tool(task, workspace.root)],
         ToolContext(workspace=workspace, env={}),
     )
     check = ToolCall(id="1", name="run_shell", arguments={"command": CHECK})

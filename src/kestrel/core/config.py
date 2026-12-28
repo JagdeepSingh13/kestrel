@@ -105,7 +105,7 @@ class KestrelConfig(_Strict):
     tools: dict[str, JSONObject] = Field(default_factory=dict[str, JSONObject])
     """Reserved per-tool settings."""
     mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict[str, McpServerConfig])
-    """MCP servers (M5), by name. Only defined here, never in agent files."""
+    """MCP servers, by name. Only defined here, never in agent files."""
 
     @field_validator("mcp_servers")
     @classmethod

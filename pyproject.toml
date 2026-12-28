@@ -1,7 +1,7 @@
 [project]
 name = "kestrel"
 dynamic = ["version"]
-description = "Local-first, model-agnostic agent harness that makes small local models reliable at tool use."
+description = "Local-first agent framework for coding, tool use and review from the terminal."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -19,6 +19,11 @@ dependencies = [
     "typer>=0.29.0",
 ]
 
+[project.urls]
+Repository = "https://github.com/JagdeepSingh13/kestrel"
+Documentation = "https://github.com/JagdeepSingh13/kestrel/blob/main/docs/USAGE.md"
+Issues = "https://github.com/JagdeepSingh13/kestrel/issues"
+
 [project.scripts]
 kestrel = "kestrel.cli.app:app"
 
@@ -28,6 +33,18 @@ build-backend = "hatchling.build"
 
 [tool.hatch.version]
 path = "src/kestrel/__about__.py"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/kestrel",
+    "/evals",
+    "/scripts",
+    "/tests",
+    "/docs",
+    "/CONTRIBUTING.md",
+    "/uv.lock",
+    "/.python-version",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/kestrel", "evals/kestrel_evals"]
